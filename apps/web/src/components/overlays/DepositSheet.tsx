@@ -1,0 +1,119 @@
+"use client";
+
+import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { CircleCheck } from "lucide-react";
+import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
+import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
+import { ETH_PRICE, STRATEGIES, strategyById } from "@/lib/mock";
+import { num, usd } from "@/lib/format";
+import { useStore } from "@/lib/store";
+import type { StrategyId } from "@/lib/types";
+
+const STEPS = ["Simulate deposit", "Approve mWETH & mUSDC", "Deposit · mint ERC-6909 shares"];
+
+export function DepositSheet() {
+  const s = useStore();
+  const open = s.sheet?.kind === "deposit";
+  return (
+    <Sheet open={open} onClose={() => s.openSheet(null)} title="Deposit">
+      {open && <Body initial={s.sheet?.kind === "deposit" ? s.sheet.strategyId : undefined} />}
+    </Sheet>
+  );
+}
+
+function Body({ initial }: { initial?: StrategyId }) {
+  const s = useStore();
+  const [id, setId] = useState<StrategyId>(initial ?? "adaptive");
+  const [amount, setAmount] = useState("1000");
+  const tx = useTxSteps(STEPS);
+  const committed = useRef(false);
+  const st = strategyById(id);
+  const value = Number(amount) || 0;
+
+  useEffect(() => {
+    if (tx.done && !committed.current) {
+      committed.current = true;
+      s.deposit(id, value);
+    }
+  }, [tx.done, id, value, s]);
+
+  if (tx.done)
+    return (
+      <div className="flex flex-col items-center py-4 text-center">
+        <motion.div initial={{ scale: 0.5, rotate: -30, opacity: 0 }} animate={{ scale: 1, rotate: 0, opacity: 1 }} transition={{ type: "spring", stiffness: 180, damping: 14 }}>
+          <AssetHalo>
+            <Asset name={st.asset} size={130} className="animate-float" />
+          </AssetHalo>
+        </motion.div>
+        <CircleCheck className="mt-2 text-gain" size={28} />
+        <p className="mt-2 text-[18px] font-semibold">You&apos;re in {st.name}</p>
+        <p className="mt-1 text-[13px] text-fg/60">
+          {usd(value)} deposited · {num(value / st.sharePrice)} shares minted
+        </p>
+        <PrimaryButton className="mt-6" onClick={() => s.openSheet(null)}>
+          Done
+        </PrimaryButton>
+      </div>
+    );
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="mb-2 text-[12px] text-fg/50">Strategy</p>
+        <div className="no-scrollbar -mx-5 flex gap-2 overflow-x-auto px-5">
+          {STRATEGIES.map((x) => (
+            <Chip key={x.id} active={x.id === id} onClick={() => setId(x.id)}>
+              {x.name} · {x.scorecard.feeApr}%
+            </Chip>
+          ))}
+        </div>
+      </div>
+
+      <div className="rounded-3xl bg-fg/[0.05] p-4">
+        <p className="text-[12px] text-fg/50">Amount (USD)</p>
+        <div className="mt-1 flex items-center">
+          <span className="text-[34px] font-semibold text-fg/40">$</span>
+          <input
+            inputMode="decimal"
+            aria-label="Amount in USD"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ""))}
+            className="w-full bg-transparent text-[34px] font-semibold tabular outline-none"
+          />
+        </div>
+        <div className="mt-2 flex gap-2">
+          {[500, 1000, 5000].map((v) => (
+            <button key={v} onClick={() => setAmount(String(v))} className="rounded-lg bg-fg/[0.07] px-2.5 py-1 text-[12px] text-fg/75 hover:bg-fg/12">
+              ${num(v)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <dl className="space-y-2 text-[13px]">
+        {[
+          ["You send", `${(value / 2 / ETH_PRICE).toFixed(4)} mWETH + ${num(value / 2)} mUSDC`],
+          ["Shares minted", num(value / st.sharePrice)],
+          ["Range", `${num(st.rangeLower)} – ${num(st.rangeUpper)}`],
+          ["Price check", "spot within 1.5% of TWAP ✓"],
+        ].map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-3">
+            <dt className="text-fg/50">{k}</dt>
+            <dd className="text-right font-medium tabular">{v}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {tx.active !== null ? (
+        <div className="rounded-3xl bg-fg/[0.04] p-4">
+          <TxSteps steps={STEPS} active={tx.active} />
+        </div>
+      ) : (
+        <PrimaryButton disabled={value <= 0} onClick={tx.start}>
+          Approve &amp; deposit
+        </PrimaryButton>
+      )}
+    </div>
+  );
+}
