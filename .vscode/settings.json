@@ -1,0 +1,5 @@
+{
+  // contracts/lib/* are pinned git submodules (Foundry libraries): hide them from Source Control
+  "git.detectSubmodules": false,
+  "git.repositoryScanIgnoredFolders": ["node_modules", "contracts/lib"]
+}

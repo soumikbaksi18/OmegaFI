@@ -4,7 +4,13 @@
   "scripts": {
     "dev": "pnpm --filter web dev",
     "build": "pnpm --filter web build",
-    "lint": "pnpm --filter web lint"
+    "lint": "pnpm --filter web lint",
+    "contracts:build": "cd contracts && forge build",
+    "contracts:test": "cd contracts && forge test",
+    "deploy:unichain": "cd contracts && forge script script/01_DeployOmega.s.sol --rpc-url unichain_sepolia --account omegafi-deployer --password-file $HOME/.foundry/omegafi-deployer.pass --broadcast --verify --verifier blockscout --verifier-url https://unichain-sepolia.blockscout.com/api/ && cd .. && pnpm sync:contracts",
+    "churn:unichain": "cd contracts && forge script script/02_Churn.s.sol --rpc-url unichain_sepolia --account omegafi-deployer --password-file $HOME/.foundry/omegafi-deployer.pass --broadcast",
+    "deploy:local": "cd contracts && forge script script/01_DeployOmega.s.sol --rpc-url http://127.0.0.1:8545 --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 --broadcast && cd .. && pnpm --filter @omegafi/shared sync:local",
+    "sync:contracts": "pnpm --filter @omegafi/shared sync"
   },
   "packageManager": "pnpm@10.28.2"
 }

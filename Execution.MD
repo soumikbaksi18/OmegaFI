@@ -107,7 +107,29 @@ The contracts are in `contracts/src`. 32 Foundry tests pass, including a fuzz te
 - **AI signals** are verified in the autopilot as personal_sign over a hash with chain id, autopilot address, strategy id, nonce, range and deadline. There is no `AgentSignalPolicy`. The hook rejects any range that is not aligned to the tick spacing, is wider than 40,000 ticks, or does not contain the TWAP.
 - **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes, a price limit of ±`maxDeviation` ticks, and runs only after the TWAP guard. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
 - **Libraries in use:** `TickOracle` and `RangeMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`.
-- **Not built yet:** `V3Importer`, the successor-hook migration, and the full demo seed script. `script/00_DeployHook.s.sol` deploys the hook and the autopilot and wires them together.
+- **Not built yet:** `V3Importer` and the successor-hook migration.
+
+### 3.0.1 Deploy and seed (Dec 4)
+
+- **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimates about 22.6M gas, roughly 0.00002 ETH. Verification runs on Blockscout and needs no API key.
+- **`script/01_DeployOmega.s.sol`** does the whole demo in one run. With `--broadcast` it writes `contracts/deployments/<chainId>.json`. It:
+  - deploys the mWETH (18 decimals) and mUSDC (6 decimals) test tokens, whose `mint` is public so they double as a faucet;
+  - deploys the hook at a mined CREATE2 address, plus the autopilot, the three policies and `DemoSwapper`;
+  - sets up pool A (0.30%, spacing 60) and pool B (0.05%, spacing 10) at $3,412.58;
+  - creates the strategies: Wide (±3000 ticks) and Tight (±600) on A, Adaptive (volatility ×3, half-width 600–4000) and AI Pilot (±400, with an AI signer) on B;
+  - seeds deposits sized to the app's TVLs, writes the first checkpoint, then runs swap volume.
+- **`script/02_Churn.s.sol`** generates swap volume on both pools and checkpoints whichever strategies are due. It's safe to re-run, and it keeps the scorecards moving until the backend keeper takes over.
+- **`src/demo/DemoSwapper.sol`** is a minimal exact-input swapper used for testnet volume. It is not a production router.
+- **`packages/shared` (`@omegafi/shared`)** holds typed ABIs (`as const`), deployments by chain id, chain and explorer helpers, and the app slug to strategy id map. Regenerate it with `pnpm sync:contracts`.
+- **Root scripts:** `pnpm deploy:unichain` (deploy, verify, then sync), `pnpm churn:unichain`, `pnpm deploy:local` (anvil), `pnpm contracts:test`.
+- **Swap gas overhead** (`test_gas_swapOverhead`, compared with a hookless pool holding the same positions):
+
+  | Case | Overhead |
+  |---|---|
+  | Typical swap | +27k |
+  | Swap that writes a new oracle observation | +67k with 2 strategies, +77k with 4 |
+
+  The higher figure occurs at most once a minute per pool, and only while the 48-slot ring is being filled for the first time.
 
 ### 3.1 Hook permissions
 

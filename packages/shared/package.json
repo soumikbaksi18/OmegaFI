@@ -1,0 +1,14 @@
+{
+  "name": "@omegafi/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Contract ABIs, deployed addresses and chain config shared by the OmegaFI web app and backend",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "sync": "node scripts/sync-contracts.mjs",
+    "sync:local": "node scripts/sync-contracts.mjs --local"
+  }
+}

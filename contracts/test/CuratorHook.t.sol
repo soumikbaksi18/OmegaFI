@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Vm} from "forge-std/Vm.sol";
+import {console2} from "forge-std/console2.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
@@ -127,7 +128,7 @@ contract CuratorHookTest is BaseTest {
             poolKey: key,
             hookData: "",
             receiver: address(this),
-            deadline: block.timestamp + 1
+            deadline: type(uint256).max // via_ir may cache block.timestamp across vm.warp
         });
     }
 
@@ -538,5 +539,59 @@ contract CuratorHookTest is BaseTest {
         autopilot.proposeUpgrade(tight, fullRange, "");
         (uint256 best,,) = autopilot.recommend(wide);
         assertEq(best, wide);
+    }
+
+    // ------------------------------------------------------------------ gas
+
+    /// Swap cost through a CuratorHook pool vs. a hookless pool holding the same positions.
+    /// The overhead is afterSwap: time-in-range tracking per strategy plus the oracle write.
+    function test_gas_swapOverhead() public {
+        _deposit(alice, wide, 100 ether);
+        _deposit(bob, tight, 100 ether);
+
+        PoolKey memory plain = PoolKey(currency0, currency1, 3000, 60, IHooks(address(0)));
+        poolManager.initialize(plain, Constants.SQRT_PRICE_1_1);
+        uint256[2] memory ids = [wide, tight];
+        for (uint256 i; i < 2; ++i) {
+            CuratorHook.Strategy memory st = hook.getStrategy(ids[i]);
+            positionManager.mint(
+                plain,
+                st.tickLower,
+                st.tickUpper,
+                st.liquidity,
+                type(uint256).max,
+                type(uint256).max,
+                address(this),
+                block.timestamp,
+                ""
+            );
+        }
+
+        uint256 plainGas = _measureSwap(plain, 61);
+        uint256 hooked2 = _measureSwap(keyA, 61);
+        uint256 hooked2NoObs = _measureSwap(keyA, 10);
+
+        // fill pool A to the per-pool cap (4 strategies)
+        uint256 s3 = hook.createStrategy(keyA, staticPolicy, abi.encode(int24(1200)), address(this));
+        uint256 s4 = hook.createStrategy(keyA, staticPolicy, abi.encode(int24(3000)), address(this));
+        _deposit(alice, s3, 50 ether);
+        _deposit(alice, s4, 50 ether);
+        uint256 hooked4 = _measureSwap(keyA, 61);
+
+        console2.log("swap gas, hookless pool       ", plainGas);
+        console2.log("swap gas, hook + 2 strategies ", hooked2, "overhead", hooked2 - plainGas);
+        console2.log("  same, no new oracle slot    ", hooked2NoObs, "overhead", hooked2NoObs - plainGas);
+        console2.log("swap gas, hook + 4 strategies ", hooked4, "overhead", hooked4 - plainGas);
+        assertLt(hooked4 - plainGas, 80_000, "afterSwap overhead budget");
+    }
+
+    /// Warm-up swap, then a measured swap `dt` seconds later. dt >= 60 makes the oracle write a new observation
+    /// into a never-used ring slot (zero -> non-zero SSTORE): the worst case.
+    function _measureSwap(PoolKey memory key, uint256 dt) internal returns (uint256 used) {
+        _swap(key, true, 0.01 ether);
+        vm.warp(vm.getBlockTimestamp() + dt);
+        uint256 g = gasleft();
+        _swap(key, false, 0.01 ether);
+        used = g - gasleft();
     }
 }
