@@ -31,7 +31,7 @@ export function Autopilot() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight">Autopilot</h1>
-          <p className="mt-1 text-[13px] text-fg/55">Your rules. The hook enforces them, so no bot has to be trusted.</p>
+          <p className="mt-1 text-[13px] text-fg/55">Your rules, checked on-chain on every move, so no bot has to be trusted.</p>
         </div>
         <ThemeToggle />
       </div>
@@ -103,9 +103,9 @@ export function Autopilot() {
       <Glass className="mt-4 flex gap-3 p-4">
         <ShieldCheck size={20} className="mt-0.5 shrink-0 text-gain" />
         <p className="text-[12.5px] leading-relaxed text-fg/65">
-          These rules are stored in <span className="font-mono text-accent">CuratorHook</span>. Anyone can trigger{" "}
-          <span className="font-mono text-accent">executeAutoFollow()</span>, but it reverts unless the hook&apos;s own on-chain scores
-          pass every rule above.
+          These rules are stored in <span className="font-mono text-accent">CuratorAutopilot</span>. Anyone can call{" "}
+          <span className="font-mono text-accent">follow()</span> for you, but it reverts unless every rule above holds:
+          slippage is measured against the 30-min TWAP, not the price in the caller&apos;s transaction.
         </p>
       </Glass>
 

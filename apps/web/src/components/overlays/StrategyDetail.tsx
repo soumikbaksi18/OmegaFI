@@ -32,7 +32,7 @@ function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }
       icon: ArrowRightLeft,
       run: () => s.openSheet(pos ? { kind: "migrate", from: id } : { kind: "migrate", to: id }),
     },
-    { label: "Rebalance", icon: RefreshCw, run: () => s.toast("Range is healthy", "rebalance() only runs when price leaves the range and spot ≈ TWAP", "info") },
+    { label: "Rebalance", icon: RefreshCw, run: () => s.toast("Rebalancing is automatic", "Anyone can call rebalance() once price leaves the range, spot ≈ TWAP and the pool has liquidity in range", "info") },
     { label: "Share", icon: Share2, run: () => s.toast("Link copied", "Share this strategy's on-chain scorecard", "info") },
   ];
 
@@ -133,15 +133,19 @@ function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }
             <span className="text-[11.5px] text-fg/45">{st.ai.lastSignal}</span>
           </div>
           <p className="mt-2 text-[12.5px] leading-relaxed text-fg/65">{st.ai.rationale}</p>
-          <div className="mt-3 flex items-center gap-2 text-[11.5px] text-fg/55">
-            Confidence
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-fg/10">
-              <div className="h-full rounded-full bg-violet-400" style={{ width: `${st.ai.confidence * 100}%` }} />
+          {st.ai.confidence !== undefined && (
+            <div className="mt-3 flex items-center gap-2 text-[11.5px] text-fg/55">
+              Confidence
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-fg/10">
+                <div className="h-full rounded-full bg-violet-400" style={{ width: `${st.ai.confidence * 100}%` }} />
+              </div>
+              <span className="tabular">{Math.round(st.ai.confidence * 100)}%</span>
             </div>
-            <span className="tabular">{Math.round(st.ai.confidence * 100)}%</span>
-          </div>
+          )}
           <p className="mt-3 rounded-xl bg-fg/[0.05] p-2.5 text-[11.5px] leading-relaxed text-fg/55">
-            The hook accepted this range only after checking signer, deadline, tick bounds and distance from its own TWAP.
+            A signed range is applied only if the signature and deadline check out, the range is tick-aligned, at most
+            40,000 ticks wide and contains the 30-min TWAP, and spot is within the guard band. The rebalance swap cannot
+            trade outside that band.
           </p>
         </Glass>
       )}

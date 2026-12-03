@@ -94,7 +94,7 @@ export function Home() {
           {s.mode === "live" ? (
             // P&L needs deposit history, which the backend indexer will provide
             <p className="mt-3 text-[13px] text-fg/55">
-              {s.positions.length} live position{s.positions.length === 1 ? "" : "s"} · fees compound in the hook
+              {s.positions.length} live position{s.positions.length === 1 ? "" : "s"} · fees collect inside the hook
             </p>
           ) : (
             <div className="mt-3 flex items-center gap-2 text-[13px] text-fg/70">

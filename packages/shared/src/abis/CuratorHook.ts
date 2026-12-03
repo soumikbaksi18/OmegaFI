@@ -2140,7 +2140,17 @@ export const curatorHookAbi = [
   },
   {
     "type": "error",
+    "name": "BadGuard",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadRange",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "DeadPool",
     "inputs": []
   },
   {
