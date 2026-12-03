@@ -5,7 +5,6 @@ import { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, Chip, Glass, PrimaryButton, ScreenGlow, ThemeToggle, Toggle } from "@/components/ui/primitives";
-import { STRATEGIES } from "@/lib/mock";
 import { cn } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { AutoFollowConfig, StrategyId } from "@/lib/types";
@@ -92,7 +91,7 @@ export function Autopilot() {
         <Glass className="p-4">
           <p className="text-[13px] text-fg/70">Strategies I allow</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            {STRATEGIES.map((s) => (
+            {store.strategies.map((s) => (
               <Chip key={s.id} active={cfg.allowed.includes(s.id)} onClick={() => toggleAllowed(s.id)}>
                 {s.name}
               </Chip>

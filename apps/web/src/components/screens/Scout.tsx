@@ -5,7 +5,6 @@ import { ArrowRight, BadgeCheck, Sparkles } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Glass, Pill, ScreenGlow, SectionTitle, ThemeToggle } from "@/components/ui/primitives";
 import { ScoutHub, type HubNode } from "@/components/scout/ScoutHub";
-import { BLOCK, STRATEGIES, strategyById } from "@/lib/mock";
 import { bpsToPct, pct } from "@/lib/format";
 import { useStore } from "@/lib/store";
 
@@ -21,7 +20,7 @@ const NODES: HubNode[] = [
 ];
 
 export function Scout() {
-  const { recommendations, openSheet, openStrategy } = useStore();
+  const { recommendations, openSheet, openStrategy, strategies, strategy, block } = useStore();
   const top = recommendations[0];
   return (
     <Screen>
@@ -47,7 +46,7 @@ export function Scout() {
           <span className="absolute inline-flex size-full animate-ping rounded-full bg-gain opacity-75" />
           <span className="relative inline-flex size-2 rounded-full bg-gain" />
         </span>
-        Scanning {STRATEGIES.length} strategies · block #{BLOCK.toLocaleString("en-US")}
+        Scanning {strategies.length} strategies · block #{block.toLocaleString("en-US")}
       </div>
       </div>
 
@@ -61,8 +60,8 @@ export function Scout() {
         )}
         <div className="space-y-3">
           {recommendations.map((r, i) => {
-            const from = strategyById(r.from);
-            const to = strategyById(r.to);
+            const from = strategy(r.from);
+            const to = strategy(r.to);
             return (
               <motion.div key={`${r.from}-${r.to}`} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.5 + i * 0.08 }}>
                 <Glass className="p-4">

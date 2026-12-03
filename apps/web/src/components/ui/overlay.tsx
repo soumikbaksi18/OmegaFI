@@ -110,15 +110,19 @@ export function Toasts() {
 }
 
 /** Simulated transaction lifecycle: simulate → sign → confirm. */
-export function useTxSteps(steps: string[], stepMs = 850) {
+/**
+ * Step-list state for transaction sheets. Timed (demo): `start()` walks the steps on a timer.
+ * Manual (live): the caller moves it with `set(i)` as real wallet / chain events happen.
+ */
+export function useTxSteps(steps: string[], stepMs = 850, manual = false) {
   const [active, setActive] = useState<number | null>(null);
   const done = active !== null && active >= steps.length;
   useEffect(() => {
-    if (active === null || done) return;
+    if (manual || active === null || done) return;
     const t = setTimeout(() => setActive((a) => (a === null ? a : a + 1)), stepMs);
     return () => clearTimeout(t);
-  }, [active, done, stepMs]);
-  return { active, done, start: () => setActive(0), reset: () => setActive(null) };
+  }, [active, done, stepMs, manual]);
+  return { active, done, start: () => setActive(0), reset: () => setActive(null), set: setActive };
 }
 
 export function TxSteps({ steps, active }: { steps: string[]; active: number }) {

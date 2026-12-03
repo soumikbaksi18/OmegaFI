@@ -1,6 +1,7 @@
 "use client";
 
 import { StoreProvider } from "@/lib/store";
+import { Providers } from "./Providers";
 import { PhoneFrame } from "./PhoneFrame";
 import { TabBar } from "./TabBar";
 import { Toasts } from "@/components/ui/overlay";
@@ -11,16 +12,18 @@ import { MigrateSheet } from "@/components/overlays/MigrateSheet";
 /** Everything that sits above the routed screens: frame, tab bar, pushed screens, sheets, toasts. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
-    <StoreProvider>
-      <PhoneFrame>
-        {children}
-        <TabBar />
-        <StrategyDetail />
-        <DepositSheet />
-        <MigrateSheet />
-        <Toasts />
-      </PhoneFrame>
-    </StoreProvider>
+    <Providers>
+      <StoreProvider>
+        <PhoneFrame>
+          {children}
+          <TabBar />
+          <StrategyDetail />
+          <DepositSheet />
+          <MigrateSheet />
+          <Toasts />
+        </PhoneFrame>
+      </StoreProvider>
+    </Providers>
   );
 }
 

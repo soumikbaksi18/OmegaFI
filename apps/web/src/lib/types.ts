@@ -25,14 +25,15 @@ export interface Scorecard {
   feeApr: number; // % per year, from fees actually earned in-hook
   timeInRange: number; // % of tracked seconds the price sat inside the range
   volTicks: number; // EWMA of |Δtick| per swap
-  window: "24h" | "7d";
+  window: string; // "7d" in demo; live: the measured checkpoint window, e.g. "6h"
   block: number; // block the scorecard was read at
 }
 
 export interface PendingUpgrade {
   toLabel: string;
   summary: string;
-  etaSeconds: number; // seconds from app load (mock); on-chain this is an absolute eta
+  etaSeconds: number; // seconds from app load
+  etaTs?: number; // live: absolute unix eta from CuratorAutopilot.pendingUpgrade
 }
 
 export interface AiInfo {

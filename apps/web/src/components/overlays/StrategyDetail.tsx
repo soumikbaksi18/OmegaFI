@@ -4,7 +4,6 @@ import { ArrowRightLeft, BadgeCheck, Cpu, Plus, RefreshCw, Share2, Timer } from 
 import { PushScreen } from "@/components/ui/overlay";
 import { Asset, Glass, Meter, Pill } from "@/components/ui/primitives";
 import { RangeChart } from "@/components/charts/RangeChart";
-import { strategyById, STRATEGIES } from "@/lib/mock";
 import { num, pct, shortAddr, usd, usdCompact } from "@/lib/format";
 import { mmss, useCountdown, useStore } from "@/lib/store";
 
@@ -12,7 +11,7 @@ export function StrategyDetail() {
   const s = useStore();
   const id = s.screen;
   return (
-    <PushScreen open={id !== null} onBack={() => s.openStrategy(null)} title={id ? strategyById(id).name : ""}>
+    <PushScreen open={id !== null} onBack={() => s.openStrategy(null)} title={id ? s.strategy(id).name : ""}>
       {id && <Body id={id} />}
     </PushScreen>
   );
@@ -20,9 +19,9 @@ export function StrategyDetail() {
 
 function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }) {
   const s = useStore();
-  const st = strategyById(id);
+  const st = s.strategy(id);
   const pos = s.positions.find((p) => p.strategyId === id);
-  const best = Math.max(...STRATEGIES.map((x) => x.scorecard.feeApr));
+  const best = Math.max(...s.strategies.map((x) => x.scorecard.feeApr));
   const left = useCountdown(st.pendingUpgrade?.etaSeconds);
   const optedOut = s.optedOut.includes(id);
 
@@ -58,7 +57,7 @@ function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }
             )}
           </div>
           <div>
-            <p className="text-[12px] text-fg/70">Fee APR · 7d, measured on-chain</p>
+            <p className="text-[12px] text-fg/70">Fee APR · {st.scorecard.window}, measured on-chain</p>
             <p className="text-[40px] font-semibold leading-none tabular">{pct(st.scorecard.feeApr)}</p>
             <p className="mt-2 font-mono text-[12px] tracking-wider text-fg/70">{st.policyLabel}</p>
           </div>

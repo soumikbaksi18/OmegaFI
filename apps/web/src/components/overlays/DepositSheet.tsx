@@ -5,12 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { CircleCheck } from "lucide-react";
 import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
-import { ETH_PRICE, STRATEGIES, strategyById } from "@/lib/mock";
 import { num, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { StrategyId } from "@/lib/types";
 
-const STEPS = ["Simulate deposit", "Approve mWETH & mUSDC", "Deposit · mint ERC-6909 shares"];
+const DEMO_STEPS = ["Simulate deposit", "Approve mWETH & mUSDC", "Deposit · mint ERC-6909 shares"];
+const LIVE_STEPS = ["Get test tokens (public mint)", "Approve mWETH & mUSDC", "Deposit · mint ERC-6909 shares"];
 
 export function DepositSheet() {
   const s = useStore();
@@ -26,17 +26,34 @@ function Body({ initial }: { initial?: StrategyId }) {
   const s = useStore();
   const [id, setId] = useState<StrategyId>(initial ?? "adaptive");
   const [amount, setAmount] = useState("1000");
-  const tx = useTxSteps(STEPS);
+  const live = s.mode === "live";
+  const STEPS = live ? LIVE_STEPS : DEMO_STEPS;
+  const tx = useTxSteps(STEPS, 850, live);
   const committed = useRef(false);
-  const st = strategyById(id);
+  const [minted, setMinted] = useState<number | null>(null);
+  const st = s.strategy(id);
   const value = Number(amount) || 0;
+  const quote = s.quoteDeposit(id, value);
 
+  // demo: commit once the timed steps finish
   useEffect(() => {
-    if (tx.done && !committed.current) {
+    if (!live && tx.done && !committed.current) {
       committed.current = true;
-      s.deposit(id, value);
+      s.deposit(id, value).then((r) => setMinted(r.shares));
     }
-  }, [tx.done, id, value, s]);
+  }, [live, tx.done, id, value, s]);
+
+  const start = async () => {
+    if (!live) return tx.start();
+    tx.set(0);
+    try {
+      const r = await s.deposit(id, value, tx.set);
+      setMinted(r.shares);
+      tx.set(STEPS.length);
+    } catch {
+      tx.reset(); // the store already showed the error
+    }
+  };
 
   if (tx.done)
     return (
@@ -49,7 +66,7 @@ function Body({ initial }: { initial?: StrategyId }) {
         <CircleCheck className="mt-2 text-gain" size={28} />
         <p className="mt-2 text-[18px] font-semibold">You&apos;re in {st.name}</p>
         <p className="mt-1 text-[13px] text-fg/60">
-          {usd(value)} deposited · {num(value / st.sharePrice)} shares minted
+          {usd(value)} deposited · {num(minted ?? quote.shares)} shares minted
         </p>
         <PrimaryButton className="mt-6" onClick={() => s.openSheet(null)}>
           Done
@@ -62,7 +79,7 @@ function Body({ initial }: { initial?: StrategyId }) {
       <div>
         <p className="mb-2 text-[12px] text-fg/50">Strategy</p>
         <div className="no-scrollbar -mx-5 flex gap-2 overflow-x-auto px-5">
-          {STRATEGIES.map((x) => (
+          {s.strategies.map((x) => (
             <Chip key={x.id} active={x.id === id} onClick={() => setId(x.id)}>
               {x.name} · {x.scorecard.feeApr}%
             </Chip>
@@ -93,10 +110,10 @@ function Body({ initial }: { initial?: StrategyId }) {
 
       <dl className="space-y-2 text-[13px]">
         {[
-          ["You send", `${(value / 2 / ETH_PRICE).toFixed(4)} mWETH + ${num(value / 2)} mUSDC`],
-          ["Shares minted", num(value / st.sharePrice)],
+          ["You send", `${quote.weth.toFixed(4)} mWETH + ${num(quote.usdc)} mUSDC`],
+          ["Shares minted", `≈ ${num(quote.shares)}`],
           ["Range", `${num(st.rangeLower)} – ${num(st.rangeUpper)}`],
-          ["Price check", "spot within 1.5% of TWAP ✓"],
+          ["Pricing", "pro-rata to holdings · no swap"],
         ].map(([k, v]) => (
           <div key={k} className="flex justify-between gap-3">
             <dt className="text-fg/50">{k}</dt>
@@ -110,8 +127,8 @@ function Body({ initial }: { initial?: StrategyId }) {
           <TxSteps steps={STEPS} active={tx.active} />
         </div>
       ) : (
-        <PrimaryButton disabled={value <= 0} onClick={tx.start}>
-          Approve &amp; deposit
+        <PrimaryButton disabled={value <= 0 || (live && s.sync !== "ready")} onClick={start}>
+          {live && s.sync !== "ready" ? "Loading chain data…" : <>Approve &amp; deposit</>}
         </PrimaryButton>
       )}
     </div>

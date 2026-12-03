@@ -5,7 +5,6 @@ import { useState } from "react";
 import { BadgeCheck, Cpu, Timer } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, Chip, Meter, Pill, ScreenGlow, Sparkline, ThemeToggle } from "@/components/ui/primitives";
-import { STRATEGIES } from "@/lib/mock";
 import { pct, usdCompact } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { Strategy } from "@/lib/types";
@@ -17,8 +16,8 @@ const keep = (f: Filter, s: Strategy) =>
 
 export function Strategies() {
   const [filter, setFilter] = useState<Filter>("All");
-  const { openStrategy, positions } = useStore();
-  const list = [...STRATEGIES].sort((a, b) => b.scorecard.feeApr - a.scorecard.feeApr).filter((s) => keep(filter, s));
+  const { openStrategy, positions, strategies } = useStore();
+  const list = [...strategies].sort((a, b) => b.scorecard.feeApr - a.scorecard.feeApr).filter((s) => keep(filter, s));
 
   return (
     <Screen>
@@ -83,7 +82,7 @@ export function Strategies() {
                 </div>
                 <div className="text-right">
                   <p className="text-[22px] font-semibold leading-none tabular">{pct(s.scorecard.feeApr)}</p>
-                  <p className="mt-1 text-[11px] text-fg/45">fee APR · 7d</p>
+                  <p className="mt-1 text-[11px] text-fg/45">fee APR · {s.scorecard.window}</p>
                   <Sparkline data={s.history} className="ml-auto mt-1.5 h-7 w-20" stroke={s.accent[0]} strokeLight={s.accent[1]} />
                 </div>
               </div>
