@@ -85,6 +85,30 @@ OmegaFI/
 
 ## 3. Smart contracts
 
+### 3.0 As built (Dec 3): where the code differs from the design below
+
+The contracts are in `contracts/src`. 32 Foundry tests pass, including a fuzz test that migrate preserves value. Where the code differs from the design in this section, the code is right.
+
+- **Two contracts, not one.** Everything in one hook was 29 KB, over the 24 KB limit, so it is split:
+  - **`CuratorHook`** (23.6 KB) does the parts that touch money:
+    - the vault (ERC-6909 shares)
+    - the oracle
+    - the time-in-range and fees-per-share counters
+    - `deposit`, `withdraw`, `migrate`, `rebalance`
+    - the TWAP guard
+  - **`CuratorAutopilot`** (12.9 KB) does suggestions and automation:
+    - `scorecard`, `recommend`, `targetRange`
+    - auto-follow (`setAutoFollow`, `follow`)
+    - AI signals (`setSigner`, `rebalanceWithSignal`)
+    - the upgrade timelock (`propose`, `cancel`, `executeUpgrade`)
+    - scorecard checkpoints (`checkpoint`, `checkpointAll`, which keepers call hourly)
+  - The autopilot can reach the hook only through `migrateFor`, `rebalanceTo` and `setPolicy`. The hook still checks every range and the TWAP guard itself.
+- **Hook flags:** `afterInitialize`, `beforeAddLiquidity` (reverts for anyone other than the hook) and `afterSwap` (oracle and counters). There is no `beforeSwap`. The oracle accumulates the tick after each swap, the way v3 does, so a move within one block counts for zero time.
+- **AI signals** are verified in the autopilot as personal_sign over a hash with chain id, autopilot address, strategy id, nonce, range and deadline. There is no `AgentSignalPolicy`. The hook rejects any range that is not aligned to the tick spacing, is wider than 40,000 ticks, or does not contain the TWAP.
+- **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes, a price limit of ±`maxDeviation` ticks, and runs only after the TWAP guard. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
+- **Libraries in use:** `TickOracle` and `RangeMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`.
+- **Not built yet:** `V3Importer`, the successor-hook migration, and the full demo seed script. `script/00_DeployHook.s.sol` deploys the hook and the autopilot and wires them together.
+
 ### 3.1 Hook permissions
 
 | Flag | Used for |
