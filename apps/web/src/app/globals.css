@@ -84,6 +84,29 @@
   }
 }
 
+/* Chart series: one fixed hue per strategy (colour follows the entity, never its rank).
+   Normal-vision separation validated in both themes; series are always direct-labelled
+   because the four-hue set cannot clear every colour-blindness pair at once.
+   Diverging pair for signed grids; grid ink for axes. Status colours stay gain/loss/warn. */
+:root {
+  --s-adaptive: #338ced;
+  --s-wide: #00a888;
+  --s-tight: #d28e05;
+  --s-ai-pilot: #e24d8b;
+  --div-pos: #338ced;
+  --div-neg: #e76624;
+  --grid: rgb(255 255 255 / 0.07);
+}
+[data-theme="light"] {
+  --s-adaptive: #257de0;
+  --s-wide: #00b894;
+  --s-tight: #f2a600;
+  --s-ai-pilot: #ee7fac;
+  --div-pos: #257de0;
+  --div-neg: #f47230;
+  --grid: rgb(11 26 64 / 0.08);
+}
+
 /* Light: vivid blue header fading into a pale blue body, frosted white glass */
 [data-theme="light"] {
   --fg: #0b1a40;

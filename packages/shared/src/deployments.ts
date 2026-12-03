@@ -2,4 +2,38 @@
 
 import type { Deployment } from "./types";
 
-export const deployments: Record<number, Deployment> = {};
+export const deployments: Record<number, Deployment> = {
+  "31337": {
+    "aiSigner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "autopilot": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+    "chainId": 31337,
+    "currency0": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "currency1": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "fullRangePolicy": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
+    "hook": "0xcC10b1bDf34b3381c67c6F6D46D56E176E3a1840",
+    "mUSDC": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "mWETH": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "poolA": {
+      "fee": 3000,
+      "poolId": "0x264b0a1a606182bf01b502bdc6a916cefb1e3d6479b5b1e8f5b4c47be052b50d",
+      "tickSpacing": 60
+    },
+    "poolB": {
+      "fee": 500,
+      "poolId": "0x44c1bfb644c5f2dd43dfd853b064fb6f8c838dc0112d6520348fdd815e598a46",
+      "tickSpacing": 10
+    },
+    "poolManager": "0x5BD46E1FaA70f83F5d6A5d69F7e63429332101d2",
+    "startBlock": 0,
+    "staticWidthPolicy": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "strategies": {
+      "adaptive": 3,
+      "aiPilot": 4,
+      "tight": 2,
+      "wide": 1
+    },
+    "swapper": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "volatilityPolicy": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6"
+  }
+};

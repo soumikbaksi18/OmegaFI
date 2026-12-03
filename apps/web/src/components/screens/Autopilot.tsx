@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, Chip, Glass, PrimaryButton, ScreenGlow, ThemeToggle, Toggle } from "@/components/ui/primitives";
+import { AutopilotSim } from "@/components/charts/AutopilotSim";
 import { cn } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { AutoFollowConfig, StrategyId } from "@/lib/types";
@@ -21,6 +22,11 @@ export function Autopilot() {
   const [cfg, setCfg] = useState<AutoFollowConfig>(store.autoFollow);
   const dirty = JSON.stringify(cfg) !== JSON.stringify(store.autoFollow);
   const set = (patch: Partial<AutoFollowConfig>) => setCfg((c) => ({ ...c, ...patch }));
+  // Backtest from the user's biggest position (or a $10k sample in the lowest-APR strategy).
+  const main = [...store.positions].sort((a, b) => b.valueUsd - a.valueUsd)[0];
+  const simStart: StrategyId =
+    main?.strategyId ?? [...store.strategies].sort((a, b) => a.scorecard.feeApr - b.scorecard.feeApr)[0]?.id ?? "wide";
+  const simValue = store.totalUsd > 1 ? store.totalUsd : 10_000;
   const toggleAllowed = (id: StrategyId) =>
     set({ allowed: cfg.allowed.includes(id) ? cfg.allowed.filter((a) => a !== id) : [...cfg.allowed, id] });
 
@@ -112,6 +118,10 @@ export function Autopilot() {
       <PrimaryButton className="mt-5" disabled={!dirty} onClick={() => store.setAutoFollow(cfg)}>
         {dirty ? "Save rules on-chain" : "Rules saved"}
       </PrimaryButton>
+
+      <div className="mt-6">
+        <AutopilotSim strategies={store.strategies} cfg={cfg} onPick={set} startValue={simValue} start={simStart} />
+      </div>
     </Screen>
   );
 }

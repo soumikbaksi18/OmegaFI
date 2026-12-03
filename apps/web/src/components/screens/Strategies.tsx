@@ -5,6 +5,8 @@ import { useState } from "react";
 import { BadgeCheck, Cpu, Timer } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, Chip, Meter, Pill, ScreenGlow, Sparkline, ThemeToggle } from "@/components/ui/primitives";
+import { Segmented } from "@/components/charts/kit";
+import { AprStrip, FeeSunburst, InRangeRings, KpiTiles, LiquiditySankey, StrategyRadar, TvlDonut } from "@/components/charts/StrategyCharts";
 import { pct, usdCompact } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { Strategy } from "@/lib/types";
@@ -14,9 +16,16 @@ type Filter = (typeof FILTERS)[number];
 const keep = (f: Filter, s: Strategy) =>
   f === "All" || (f === "AI" ? s.policy === "AgentSignal" : `Pool ${s.pool.feeTier.toFixed(2)}%` === f);
 
+const VIEWS = [
+  { value: "ranking", label: "Ranking" },
+  { value: "analytics", label: "Analytics" },
+] as const;
+type View = (typeof VIEWS)[number]["value"];
+
 export function Strategies() {
   const [filter, setFilter] = useState<Filter>("All");
-  const { openStrategy, positions, strategies } = useStore();
+  const [view, setView] = useState<View>("ranking");
+  const { openStrategy, positions, strategies, mode } = useStore();
   const list = [...strategies].sort((a, b) => b.scorecard.feeApr - a.scorecard.feeApr).filter((s) => keep(filter, s));
 
   return (
@@ -34,15 +43,33 @@ export function Strategies() {
         <BadgeCheck size={12} /> scores verified on-chain
       </Pill>
 
-      <div className="no-scrollbar -mx-5 mt-4 flex gap-2 overflow-x-auto px-5">
-        {FILTERS.map((f) => (
-          <Chip key={f} active={filter === f} onClick={() => setFilter(f)}>
-            {f}
-          </Chip>
-        ))}
-      </div>
+      <Segmented label="View" options={VIEWS} value={view} onChange={setView} className="glass mt-4 p-1 [&>button]:py-1.5 [&>button]:text-[13px]" />
+      {view === "ranking" && (
+        <div className="no-scrollbar -mx-5 mt-3 flex gap-2 overflow-x-auto px-5">
+          {FILTERS.map((f) => (
+            <Chip key={f} active={filter === f} onClick={() => setFilter(f)}>
+              {f}
+            </Chip>
+          ))}
+        </div>
+      )}
       </div>
 
+      {view === "analytics" ? (
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="mt-5 space-y-3">
+          <KpiTiles strategies={strategies} />
+          <TvlDonut strategies={strategies} />
+          <InRangeRings strategies={strategies} />
+          <AprStrip strategies={strategies} />
+          <StrategyRadar strategies={strategies} />
+          <LiquiditySankey strategies={strategies} />
+          <FeeSunburst strategies={strategies} />
+          <p className="pt-2 text-center text-[11px] text-fg/35">
+            From CuratorHook.scorecard() and checkpoints · {mode === "live" ? "live" : "demo data"}
+          </p>
+        </motion.div>
+      ) : (
+      <>
       <div className="mt-5 space-y-3">
         {list.map((s, i) => {
           const mine = positions.some((p) => p.strategyId === s.id);
@@ -105,7 +132,9 @@ export function Strategies() {
           );
         })}
       </div>
-      <p className="mt-5 text-center text-[11px] text-fg/35">Scores read from CuratorHook.scorecard() · demo data</p>
+      <p className="mt-5 text-center text-[11px] text-fg/35">Scores read from CuratorHook.scorecard() · {mode === "live" ? "live" : "demo data"}</p>
+      </>
+      )}
     </Screen>
   );
 }
