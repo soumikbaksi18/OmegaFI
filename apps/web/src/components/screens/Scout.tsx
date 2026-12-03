@@ -8,7 +8,7 @@ import { ScoutHub, type HubNode } from "@/components/scout/ScoutHub";
 import { bpsToPct, pct } from "@/lib/format";
 import { useStore } from "@/lib/store";
 
-const NODES: HubNode[] = [
+export const NODES: HubNode[] = [
   { id: "adaptive", label: "Adaptive", asset: "glass-orbit", strategy: "adaptive" },
   { id: "ai-pilot", label: "AI Pilot", asset: "glass-eye", strategy: "ai-pilot" },
   { id: "wide", label: "Wide", asset: "glass-disc", strategy: "wide" },

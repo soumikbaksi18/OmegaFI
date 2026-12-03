@@ -10,7 +10,7 @@ import { cn } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { AutoFollowConfig, StrategyId } from "@/lib/types";
 
-const COOLDOWNS = [
+export const COOLDOWNS = [
   { h: 1, label: "1h" },
   { h: 24, label: "1d" },
   { h: 72, label: "3d" },
@@ -126,7 +126,7 @@ export function Autopilot() {
   );
 }
 
-function RuleSlider(props: {
+export function RuleSlider(props: {
   title: string;
   value: number;
   min: number;
