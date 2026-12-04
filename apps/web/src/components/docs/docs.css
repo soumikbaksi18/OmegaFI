@@ -1,0 +1,47 @@
+/* Prose inside docs sections. Scoped to .docs-body so nothing leaks into the app. */
+.docs-body > p,
+.docs-body > div > p:not([class]) {
+  margin: 0 0 1rem;
+  font-size: 15.5px;
+  line-height: 1.75;
+  color: color-mix(in oklab, var(--fg) 74%, transparent);
+}
+.docs-body strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.docs-body > ul,
+.docs-body > ol {
+  margin: 0 0 1.1rem;
+  padding-left: 1.25rem;
+  font-size: 15.5px;
+  line-height: 1.75;
+  color: color-mix(in oklab, var(--fg) 74%, transparent);
+}
+.docs-body > ul {
+  list-style: disc;
+}
+.docs-body > ol {
+  list-style: decimal;
+}
+.docs-body > ul > li,
+.docs-body > ol > li {
+  margin: 0.3rem 0;
+  padding-left: 0.2rem;
+}
+.docs-body > ul > li::marker {
+  color: color-mix(in oklab, var(--accent) 70%, transparent);
+}
+.docs-body a:not([class]) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--accent) 35%, transparent);
+  text-underline-offset: 4px;
+}
+.docs-body a:not([class]):hover {
+  text-decoration-color: var(--accent);
+}
+.docs-body td a,
+.docs-body p a.inline-flex {
+  color: var(--accent);
+}

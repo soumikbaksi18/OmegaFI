@@ -40,7 +40,7 @@ function Frame({ children }: { children: React.ReactNode }) {
   const layout = useLayout();
   const path = usePathname();
   // The pitch deck is its own full-screen presenter on every device: no app frame, navigation or overlays.
-  if (path === "/slides" || path.startsWith("/slides/")) return <>{children}</>;
+  if (path === "/slides" || path.startsWith("/slides/") || path === "/docs" || path.startsWith("/docs/")) return <>{children}</>;
   // Server render and the first client pass: just the page colour, no layout guess. The page segment stays
   // in the tree (it renders nothing until <Adaptive> knows the layout) so Next can still validate it.
   if (layout === null) return <div className="min-h-dvh bg-bg">{children}</div>;
