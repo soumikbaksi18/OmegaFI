@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "smoke:live": "pnpm dlx tsx@4 scripts/smoke-live.ts"
+    "smoke:live": "pnpm dlx tsx@4 scripts/smoke-live.ts",
+    "pdf:pitch": "node scripts/export-pitch-pdf.mjs"
   },
   "dependencies": {
     "@omegafi/shared": "workspace:*",
