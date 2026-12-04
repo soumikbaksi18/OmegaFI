@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowDown, CircleCheck, Zap } from "lucide-react";
 import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
-import { STRATEGIES, strategyById } from "@/lib/mock";
 import { cn, num, pct, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { StrategyId } from "@/lib/types";
@@ -29,24 +28,48 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
   const [from, setFrom] = useState<StrategyId | undefined>(props.from ?? s.recommendations[0]?.from ?? owned[0]);
   const [to, setTo] = useState<StrategyId>(props.to ?? s.recommendations[0]?.to ?? "adaptive");
   const [fraction, setFraction] = useState(1);
-  const tx = useTxSteps(STEPS, 800);
+  const live = s.mode === "live";
+  const tx = useTxSteps(STEPS, 800, live);
   const committed = useRef(false);
   const [receipt, setReceipt] = useState<{ moved: number; shares: number } | null>(null);
 
   const pos = s.positions.find((p) => p.strategyId === from);
-  const src = from ? strategyById(from) : undefined;
-  const dst = strategyById(to);
+  const src = from ? s.strategy(from) : undefined;
+  const dst = s.strategy(to);
   const moved = (pos?.valueUsd ?? 0) * fraction;
-  const sharesOut = (moved * (1 - 0.0004)) / dst.sharePrice;
+  // live: the minimum is this tolerance below the hook's own quote (CuratorAutopilot.quoteMigrate)
+  const slipBps = s.autoFollow.maxSlippageBps;
+  const sharesOut = (live ? moved : moved * (1 - 0.0004)) / dst.sharePrice;
+  // live: the hook refuses to move liquidity while either pool's spot is too far from its TWAP
+  const guards = s.guard && src ? [s.guard[src.pool.id], s.guard[dst.pool.id]] : null;
+  const guardOk = !guards || guards.every((g) => g.ok);
+  const guardText = guards
+    ? `${guards.map((g) => `${g.deviation}`).join(" / ")} ticks from TWAP (max ${guards[0].max}) ${guardOk ? "✓" : "✗"}`
+    : "both pools near the 30-min TWAP ✓";
   const gain = src ? dst.scorecard.feeApr - src.scorecard.feeApr : 0;
   const samePool = src?.pool.id === dst.pool.id;
 
+  // demo: commit once the timed steps finish
   useEffect(() => {
-    if (tx.done && !committed.current && from) {
+    if (!live && tx.done && !committed.current && from) {
       committed.current = true;
       s.migrate(from, to, fraction);
     }
-  }, [tx.done, from, to, fraction, s]);
+  }, [live, tx.done, from, to, fraction, s]);
+
+  const start = async () => {
+    if (!from) return;
+    setReceipt({ moved, shares: sharesOut });
+    if (!live) return tx.start();
+    tx.set(0);
+    try {
+      const r = await s.migrate(from, to, fraction, tx.set);
+      setReceipt({ moved, shares: r.shares });
+      tx.set(STEPS.length);
+    } catch {
+      tx.reset();
+    }
+  };
 
   if (!owned.length)
     return <p className="py-8 text-center text-[13px] text-fg/60">Deposit into a strategy first. There is nothing to migrate yet.</p>;
@@ -87,10 +110,10 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
               active={id === from}
               onClick={() => {
                 setFrom(id);
-                if (id === to) setTo(STRATEGIES.find((x) => x.id !== id)!.id);
+                if (id === to) setTo(s.strategies.find((x) => x.id !== id)!.id);
               }}
             >
-              {strategyById(id).name}
+              {s.strategy(id).name}
             </Chip>
           ))}
         </div>
@@ -130,7 +153,7 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
       <div className={cn("rounded-3xl bg-fg/[0.05] p-4", busy && "pointer-events-none opacity-60")}>
         <p className="text-[12px] text-fg/50">To</p>
         <div className="no-scrollbar -mx-4 mt-2 flex gap-2 overflow-x-auto px-4">
-          {STRATEGIES.filter((x) => x.id !== from).map((x) => (
+          {s.strategies.filter((x) => x.id !== from).map((x) => (
             <Chip key={x.id} active={x.id === to} onClick={() => setTo(x.id)}>
               {x.name}
             </Chip>
@@ -163,9 +186,9 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
 
       <dl className="space-y-1.5 text-[12.5px]">
         {[
-          ["Max slippage", `${(s.autoFollow.maxSlippageBps / 100).toFixed(2)}%`],
-          ["Min shares out", num(sharesOut * (1 - s.autoFollow.maxSlippageBps / 10_000))],
-          ["Price check", "both pools within 1.5% of TWAP ✓"],
+          ["Max slippage", `${(slipBps / 100).toFixed(2)}%`],
+          ["Min shares out", num(sharesOut * (1 - slipBps / 10_000))],
+          ["Price check", guardText],
         ].map(([k, v]) => (
           <div key={k} className="flex justify-between">
             <dt className="text-fg/50">{k}</dt>
@@ -179,14 +202,8 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
           <TxSteps steps={STEPS} active={tx.active!} />
         </div>
       ) : (
-        <PrimaryButton
-          disabled={!from || moved <= 0}
-          onClick={() => {
-            setReceipt({ moved, shares: sharesOut });
-            tx.start();
-          }}
-        >
-          Migrate in one transaction
+        <PrimaryButton disabled={!from || moved <= 0 || !guardOk || (live && s.sync !== "ready")} onClick={start}>
+          {guardOk ? "Migrate in one transaction" : "Price too far from TWAP · try later"}
         </PrimaryButton>
       )}
     </div>

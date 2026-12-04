@@ -1,30 +1,64 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { StoreProvider } from "@/lib/store";
+import { Providers } from "./Providers";
 import { PhoneFrame } from "./PhoneFrame";
 import { TabBar } from "./TabBar";
+import { useLayout } from "./layout";
+import { DesktopShell } from "@/components/desktop/DesktopShell";
 import { Toasts } from "@/components/ui/overlay";
 import { StrategyDetail } from "@/components/overlays/StrategyDetail";
 import { DepositSheet } from "@/components/overlays/DepositSheet";
 import { MigrateSheet } from "@/components/overlays/MigrateSheet";
 
-/** Everything that sits above the routed screens: frame, tab bar, pushed screens, sheets, toasts. */
+/** Everything that sits above the routed screens: frame, navigation, pushed screens, sheets, toasts. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
-    <StoreProvider>
-      <PhoneFrame>
-        {children}
-        <TabBar />
-        <StrategyDetail />
-        <DepositSheet />
-        <MigrateSheet />
-        <Toasts />
-      </PhoneFrame>
-    </StoreProvider>
+    <Providers>
+      <StoreProvider>
+        <Frame>{children}</Frame>
+      </StoreProvider>
+    </Providers>
   );
 }
 
-/** Scrollable screen body used by every tab. */
+function Overlays() {
+  return (
+    <>
+      <StrategyDetail />
+      <DepositSheet />
+      <MigrateSheet />
+      <Toasts />
+    </>
+  );
+}
+
+function Frame({ children }: { children: React.ReactNode }) {
+  const layout = useLayout();
+  const path = usePathname();
+  // Server render and the first client pass: just the page colour, no layout guess. The page segment stays
+  // in the tree (it renders nothing until <Adaptive> knows the layout) so Next can still validate it.
+  if (layout === null) return <div className="min-h-dvh bg-bg">{children}</div>;
+
+  if (layout === "desktop")
+    return (
+      <>
+        {path === "/" ? children : <DesktopShell>{children}</DesktopShell>}
+        <Overlays />
+      </>
+    );
+
+  return (
+    <PhoneFrame>
+      {children}
+      <TabBar />
+      <Overlays />
+    </PhoneFrame>
+  );
+}
+
+/** Scrollable screen body used by every phone tab. */
 export function Screen({ children }: { children: React.ReactNode }) {
   return (
     <div className="absolute inset-0 isolate">

@@ -20,7 +20,8 @@ import {
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, AssetHalo, BigUsd, Glass, IconButton, Pill, ScreenGlow, SectionTitle, ThemeToggle } from "@/components/ui/primitives";
 import { ActivityRow } from "@/components/screens/Activity";
-import { DEMO_ADDRESS, STRATEGIES, strategyById } from "@/lib/mock";
+import { DEMO_ADDRESS } from "@/lib/mock";
+import type { StrategyId } from "@/lib/types";
 import { bpsToPct, num, pct, shortAddr, usd } from "@/lib/format";
 import { mmss, useCountdown, useStore } from "@/lib/store";
 
@@ -34,8 +35,10 @@ export function Home() {
   const s = useStore();
   const router = useRouter();
   const rec = s.recommendations[0];
-  const upgrade = STRATEGIES.find((x) => x.pendingUpgrade && s.positions.some((p) => p.strategyId === x.id) && !s.optedOut.includes(x.id));
-  const pnlPct = (s.pnl7dUsd / (s.totalUsd - s.pnl7dUsd)) * 100;
+  const upgrade = s.strategies.find((x) => x.pendingUpgrade && s.positions.some((p) => p.strategyId === x.id) && !s.optedOut.includes(x.id));
+  const base = s.totalUsd - s.pnl7dUsd;
+  const pnlPct = base > 0 ? (s.pnl7dUsd / base) * 100 : 0;
+  const addr = s.address ?? DEMO_ADDRESS;
 
   const actions = [
     { label: "Deposit", icon: Plus, run: () => s.openSheet({ kind: "deposit" }) },
@@ -44,7 +47,7 @@ export function Home() {
     { label: "Autopilot", icon: Bot, run: () => router.push("/autopilot") },
     { label: "Scout", icon: Sparkles, run: () => router.push("/scout") },
     { label: "Strategies", icon: Layers, run: () => router.push("/strategies") },
-    { label: "Faucet", icon: Droplet, run: () => s.toast("Test tokens minted", "1 mWETH + 5,000 mUSDC (demo)") },
+    { label: "Faucet", icon: Droplet, run: () => void s.faucet().catch(() => {}) },
     { label: "Curator", icon: ShieldCheck, run: () => s.toast("Curator console", "Propose upgrades & register agents (coming next)", "info") },
   ];
 
@@ -56,11 +59,20 @@ export function Home() {
         <motion.header variants={item} className="on-hero flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="grid size-11 place-items-center rounded-full bg-[conic-gradient(from_200deg,#2ec2ff,#1f6bff,#8b5cf6,#2ec2ff)] p-[2px]">
-              <div className="grid size-full place-items-center rounded-full bg-ink-800 text-[13px] font-semibold text-white">3F</div>
+              <div className="grid size-full place-items-center rounded-full bg-ink-800 text-[13px] font-semibold uppercase text-white">{addr.slice(2, 4)}</div>
             </div>
             <div>
-              <p className="text-[12px] text-fg/60">Welcome back</p>
-              <p className="text-[15px] font-semibold">{shortAddr(s.address ?? DEMO_ADDRESS)}</p>
+              <p className="flex items-center gap-1.5 text-[12px] text-fg/60">
+                {s.mode === "live" ? (
+                  <>
+                    <span className={s.sync === "ready" ? "size-1.5 rounded-full bg-gain" : s.sync === "error" ? "size-1.5 rounded-full bg-loss" : "size-1.5 animate-pulse rounded-full bg-warn"} />
+                    {s.sync === "error" ? "RPC unreachable" : `${s.chainName} · #${s.block.toLocaleString("en-US")}`}
+                  </>
+                ) : (
+                  "Demo data"
+                )}
+              </p>
+              <p className="text-[15px] font-semibold">{shortAddr(addr)}</p>
             </div>
           </div>
           <div className="flex gap-2">
@@ -79,21 +91,36 @@ export function Home() {
         <motion.section variants={item} className="on-hero">
           <p className="text-[13px] text-fg/65">Total liquidity</p>
           <BigUsd value={s.totalUsd} hidden={s.hideBalance} className="mt-1 block text-[42px] font-semibold leading-none" />
-          <div className="mt-3 flex items-center gap-2 text-[13px] text-fg/70">
-            <span className="tabular">{s.pnl7dUsd >= 0 ? "+" : ""}{usd(s.pnl7dUsd)}</span>
-            <Pill tone={s.pnl7dUsd >= 0 ? "gain" : "loss"}>
-              <TrendingUp size={11} /> {pct(pnlPct, 2)}
-            </Pill>
-            <span className="text-fg/40">7d fees</span>
-          </div>
+          {s.mode === "live" ? (
+            // P&L needs deposit history, which the backend indexer will provide
+            <p className="mt-3 text-[13px] text-fg/55">
+              {s.positions.length} live position{s.positions.length === 1 ? "" : "s"} · fees collect inside the hook
+            </p>
+          ) : (
+            <div className="mt-3 flex items-center gap-2 text-[13px] text-fg/70">
+              <span className="tabular">{s.pnl7dUsd >= 0 ? "+" : ""}{usd(s.pnl7dUsd)}</span>
+              <Pill tone={s.pnl7dUsd >= 0 ? "gain" : "loss"}>
+                <TrendingUp size={11} /> {pct(pnlPct, 2)}
+              </Pill>
+              <span className="text-fg/40">7d fees</span>
+            </div>
+          )}
         </motion.section>
 
         {/* Position cards */}
         <motion.section variants={item} className="on-hero">
           <SectionTitle title="My strategies" action="Add +" onAction={() => s.openSheet({ kind: "deposit" })} />
           <div className="no-scrollbar -mx-5 flex snap-x snap-mandatory scroll-px-5 gap-3 overflow-x-auto px-5 pb-1">
+            {!s.positions.length && (
+              <button
+                onClick={() => s.openSheet({ kind: "deposit" })}
+                className="grid h-[148px] w-full place-items-center rounded-[24px] border border-dashed border-fg/20 text-[13px] text-fg/60"
+              >
+                {s.mode === "live" && s.sync === "loading" ? "Reading your positions…" : "No positions yet · tap to deposit"}
+              </button>
+            )}
             {s.positions.map((p) => {
-              const st = strategyById(p.strategyId);
+              const st = s.strategy(p.strategyId);
               return (
                 <motion.button
                   key={p.strategyId}
@@ -132,7 +159,7 @@ export function Home() {
                   <Sparkles size={13} /> Scout found a better home
                 </div>
                 <p className="mt-2 pr-16 text-[17px] font-semibold leading-snug">
-                  Move {strategyById(rec.from).name} → {strategyById(rec.to).name}
+                  Move {s.strategy(rec.from).name} → {s.strategy(rec.to).name}
                 </p>
                 <p className="mt-1.5 pr-4 text-[12.5px] leading-relaxed text-fg/60">{rec.reason}</p>
                 <div className="mt-3.5 flex items-center justify-between">
@@ -185,9 +212,9 @@ export function Home() {
   );
 }
 
-function UpgradeBanner({ id }: { id: (typeof STRATEGIES)[number]["id"] }) {
+function UpgradeBanner({ id }: { id: StrategyId }) {
   const s = useStore();
-  const st = strategyById(id);
+  const st = s.strategy(id);
   const left = useCountdown(st.pendingUpgrade?.etaSeconds);
   return (
     <motion.section variants={item}>

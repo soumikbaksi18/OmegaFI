@@ -118,9 +118,24 @@ The contracts are in `contracts/src`, and `README.md` at the repo root is the cu
 - **Libraries in use:** `TickOracle`, `RangeMath` and `PositionMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`, `VolumeSeeker`.
 - **Not built yet:** see the status table in `README.md`.
 
+### 3.0.2 Audit fixes (Dec 4)
+
+An audit on Dec 4 reproduced several attacks against the previous hook-as-vault design. The same protections are now in `OmegaVault` / `CuratorAutopilot` (see the Safety table in `README.md`). Regression tests live in `contracts/test/Audit.t.sol` and `contracts/test/OmegaFI.t.sol`. Open design questions from that audit are in `todos.md`.
+
+- **Migrate pricing.** The incoming bundle is valued at spot and at the TWAP, and the lower result wins. Before, it was valued at spot alone, which can sit 500 ticks from the TWAP for one transaction.
+- **Dead pools.** `rebalance` and migrating into a strategy revert with `DeadPool` while no liquidity is in range in that pool. Such a pool's price, and so its TWAP, can be moved for free.
+- **Rebalance swap.** Its price limit is the edge of the guard band around the TWAP, not 500 ticks past wherever spot stands, and it does not swap into an empty pool.
+- **Every range is checked.** A range from a policy must contain the TWAP, like a signed one. A curator can only upgrade to a policy the owner approved with `setPolicyAllowed`.
+- **Guard bounds.** `setGuard` accepts a window of at least 5 minutes and a deviation of 1 to 500 ticks, so the guard cannot be switched off.
+- **Signer timelock.** Installing or replacing a signer on a strategy that holds deposits waits out the upgrade delay (`executeSigner`). Removing one is immediate.
+- **Auto-follow rules are on-chain.** `setAutoFollow(enabled, minGainBps, maxSlippageBps, cooldown, allowed)` stores all four rules. `follow` reverts unless each holds, and measures slippage against the TWAP-priced quote, not the price in the caller's transaction. The fixed one-day cooldown is gone.
+- **Scorecards.** Fee APR reads 0 until one checkpoint interval of history exists.
+- **Deploy.** The upgrade delay is a constructor argument (`UPGRADE_DELAY`, default 2 days). The deploy script approves the three policies, and creates `contracts/deployments/` if it is missing (it failed on a fresh checkout before).
+- **Tests.** Time now moves with `vm.getBlockTimestamp()`. Under `via_ir`, `vm.warp(block.timestamp + x)` in a loop kept warping to the same instant, so the old `_churn` helper covered 5 minutes instead of 2 hours.
+
 ### 3.0.1 Deploy and seed (Dec 4)
 
-- **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimates about 22.6M gas, roughly 0.00002 ETH. Verification runs on Blockscout and needs no API key.
+- **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimated about 22.6M gas, roughly 0.00002 ETH, before the Dec 4 fixes; on a local chain the fixes add about 1M. Verification runs on Blockscout and needs no API key.
 - **`script/01_DeployOmega.s.sol`** does the whole demo in one run. With `--broadcast` it writes `contracts/deployments/<chainId>.json`. It:
   - deploys the mWETH (18 decimals) and mUSDC (6 decimals) test tokens, whose `mint` is public so they double as a faucet;
   - deploys the hook at a mined CREATE2 address, plus the vault, the autopilot, the lens, the three policies and `DemoSwapper`;

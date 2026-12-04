@@ -18,6 +18,7 @@ import { Screen } from "@/components/shell/AppShell";
 import { Chip, Glass, ScreenGlow, ThemeToggle } from "@/components/ui/primitives";
 import { cn, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
+import { txUrl } from "@/lib/chain";
 import type { ActivityItem, ActivityKind } from "@/lib/types";
 
 const KIND: Record<ActivityKind, { icon: LucideIcon; tone: string }> = {
@@ -39,6 +40,8 @@ const matches = (f: (typeof FILTERS)[number], k: ActivityKind) =>
   (f === "AI" && k.startsWith("signal")) ||
   (f === "Upgrades" && ["upgrade-proposed", "opt-out"].includes(k));
 
+const shortHash = (h: string) => (h.length === 66 ? `${h.slice(0, 6)}…${h.slice(-4)}` : h);
+
 export function ActivityRow({ item, compact }: { item: ActivityItem; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const k = KIND[item.kind];
@@ -57,6 +60,11 @@ export function ActivityRow({ item, compact }: { item: ActivityItem; compact?: b
         </span>
         {item.amountUsd !== undefined && <span className="shrink-0 text-[13.5px] font-semibold tabular">{usd(item.amountUsd)}</span>}
       </button>
+      {!compact && !item.rationale && txUrl(item.txHash) && (
+        <a href={txUrl(item.txHash)} target="_blank" rel="noreferrer" className="ml-[52px] mt-1 inline-block font-mono text-[11px] text-accent hover:underline">
+          tx {shortHash(item.txHash)} ↗
+        </a>
+      )}
       <AnimatePresence initial={false}>
         {open && item.rationale && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
@@ -65,7 +73,13 @@ export function ActivityRow({ item, compact }: { item: ActivityItem; compact?: b
                 {item.kind === "signal-rejected" ? "Why the hook said no" : "Why the AI moved your range"}
               </p>
               {item.rationale}
-              <p className="mt-2 font-mono text-[11px] text-accent">tx {item.txHash}</p>
+              {txUrl(item.txHash) ? (
+                <a href={txUrl(item.txHash)} target="_blank" rel="noreferrer" className="mt-2 inline-block font-mono text-[11px] text-accent hover:underline">
+                  tx {shortHash(item.txHash)} ↗
+                </a>
+              ) : (
+                <p className="mt-2 font-mono text-[11px] text-accent">tx {shortHash(item.txHash)}</p>
+              )}
             </div>
           </motion.div>
         )}
@@ -75,7 +89,7 @@ export function ActivityRow({ item, compact }: { item: ActivityItem; compact?: b
 }
 
 export function Activity() {
-  const { activity } = useStore();
+  const { activity, mode, sync } = useStore();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
   const list = activity.filter((a) => matches(filter, a.kind));
   const days = ["Today", "Yesterday", "Earlier"] as const;
@@ -115,7 +129,11 @@ export function Activity() {
             </section>
           );
         })}
-        {!list.length && <p className="pt-10 text-center text-[13px] text-fg/45">Nothing here yet.</p>}
+        {!list.length && (
+          <p className="pt-10 text-center text-[13px] text-fg/45">
+            {mode === "live" && sync === "loading" ? "Reading the chain…" : mode === "live" ? "No on-chain activity in the last few hours yet." : "Nothing here yet."}
+          </p>
+        )}
       </div>
     </Screen>
   );

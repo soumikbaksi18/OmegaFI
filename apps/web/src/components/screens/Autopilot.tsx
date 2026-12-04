@@ -5,12 +5,12 @@ import { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Asset, Chip, Glass, PrimaryButton, ScreenGlow, ThemeToggle, Toggle } from "@/components/ui/primitives";
-import { STRATEGIES } from "@/lib/mock";
+import { AutopilotSim } from "@/components/charts/AutopilotSim";
 import { cn } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import type { AutoFollowConfig, StrategyId } from "@/lib/types";
 
-const COOLDOWNS = [
+export const COOLDOWNS = [
   { h: 1, label: "1h" },
   { h: 24, label: "1d" },
   { h: 72, label: "3d" },
@@ -22,6 +22,11 @@ export function Autopilot() {
   const [cfg, setCfg] = useState<AutoFollowConfig>(store.autoFollow);
   const dirty = JSON.stringify(cfg) !== JSON.stringify(store.autoFollow);
   const set = (patch: Partial<AutoFollowConfig>) => setCfg((c) => ({ ...c, ...patch }));
+  // Backtest from the user's biggest position (or a $10k sample in the lowest-APR strategy).
+  const main = [...store.positions].sort((a, b) => b.valueUsd - a.valueUsd)[0];
+  const simStart: StrategyId =
+    main?.strategyId ?? [...store.strategies].sort((a, b) => a.scorecard.feeApr - b.scorecard.feeApr)[0]?.id ?? "wide";
+  const simValue = store.totalUsd > 1 ? store.totalUsd : 10_000;
   const toggleAllowed = (id: StrategyId) =>
     set({ allowed: cfg.allowed.includes(id) ? cfg.allowed.filter((a) => a !== id) : [...cfg.allowed, id] });
 
@@ -32,7 +37,7 @@ export function Autopilot() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight">Autopilot</h1>
-          <p className="mt-1 text-[13px] text-fg/55">Your rules. The hook enforces them, so no bot has to be trusted.</p>
+          <p className="mt-1 text-[13px] text-fg/55">Your rules, checked on-chain on every move, so no bot has to be trusted.</p>
         </div>
         <ThemeToggle />
       </div>
@@ -92,7 +97,7 @@ export function Autopilot() {
         <Glass className="p-4">
           <p className="text-[13px] text-fg/70">Strategies I allow</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            {STRATEGIES.map((s) => (
+            {store.strategies.map((s) => (
               <Chip key={s.id} active={cfg.allowed.includes(s.id)} onClick={() => toggleAllowed(s.id)}>
                 {s.name}
               </Chip>
@@ -104,20 +109,24 @@ export function Autopilot() {
       <Glass className="mt-4 flex gap-3 p-4">
         <ShieldCheck size={20} className="mt-0.5 shrink-0 text-gain" />
         <p className="text-[12.5px] leading-relaxed text-fg/65">
-          These rules are stored in <span className="font-mono text-accent">CuratorHook</span>. Anyone can trigger{" "}
-          <span className="font-mono text-accent">executeAutoFollow()</span>, but it reverts unless the hook&apos;s own on-chain scores
-          pass every rule above.
+          These rules are stored in <span className="font-mono text-accent">CuratorAutopilot</span>. Anyone can call{" "}
+          <span className="font-mono text-accent">follow()</span> for you, but it reverts unless every rule above holds:
+          slippage is measured against the 30-min TWAP, not the price in the caller&apos;s transaction.
         </p>
       </Glass>
 
       <PrimaryButton className="mt-5" disabled={!dirty} onClick={() => store.setAutoFollow(cfg)}>
         {dirty ? "Save rules on-chain" : "Rules saved"}
       </PrimaryButton>
+
+      <div className="mt-6">
+        <AutopilotSim strategies={store.strategies} cfg={cfg} onPick={set} startValue={simValue} start={simStart} />
+      </div>
     </Screen>
   );
 }
 
-function RuleSlider(props: {
+export function RuleSlider(props: {
   title: string;
   value: number;
   min: number;

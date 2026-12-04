@@ -5,23 +5,22 @@ import { ArrowRight, BadgeCheck, Sparkles } from "lucide-react";
 import { Screen } from "@/components/shell/AppShell";
 import { Glass, Pill, ScreenGlow, SectionTitle, ThemeToggle } from "@/components/ui/primitives";
 import { ScoutHub, type HubNode } from "@/components/scout/ScoutHub";
-import { BLOCK, STRATEGIES, strategyById } from "@/lib/mock";
 import { bpsToPct, pct } from "@/lib/format";
 import { useStore } from "@/lib/store";
 
-const NODES: HubNode[] = [
+export const NODES: HubNode[] = [
   { id: "adaptive", label: "Adaptive", asset: "glass-orbit", strategy: "adaptive" },
   { id: "ai-pilot", label: "AI Pilot", asset: "glass-eye", strategy: "ai-pilot" },
   { id: "wide", label: "Wide", asset: "glass-disc", strategy: "wide" },
   { id: "tight", label: "Tight", asset: "glass-panels", strategy: "tight" },
-  { id: "v3", label: "Your v3 LP", glyph: "v3" },
+  { id: "v3", label: "Your v3 LP", glyph: "v3", vision: true },
   { id: "curator", label: "Curators", asset: "glass-pyramid" },
   { id: "hl", label: "Hyperliquid", glyph: "HL", vision: true },
   { id: "aave", label: "Aave", glyph: "Aa", vision: true },
 ];
 
 export function Scout() {
-  const { recommendations, openSheet, openStrategy } = useStore();
+  const { recommendations, openSheet, openStrategy, strategies, strategy, block } = useStore();
   const top = recommendations[0];
   return (
     <Screen>
@@ -47,7 +46,7 @@ export function Scout() {
           <span className="absolute inline-flex size-full animate-ping rounded-full bg-gain opacity-75" />
           <span className="relative inline-flex size-2 rounded-full bg-gain" />
         </span>
-        Scanning {STRATEGIES.length} strategies · block #{BLOCK.toLocaleString("en-US")}
+        Scanning {strategies.length} strategies · block #{block.toLocaleString("en-US")}
       </div>
       </div>
 
@@ -61,8 +60,8 @@ export function Scout() {
         )}
         <div className="space-y-3">
           {recommendations.map((r, i) => {
-            const from = strategyById(r.from);
-            const to = strategyById(r.to);
+            const from = strategy(r.from);
+            const to = strategy(r.to);
             return (
               <motion.div key={`${r.from}-${r.to}`} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.5 + i * 0.08 }}>
                 <Glass className="p-4">
@@ -103,7 +102,7 @@ export function Scout() {
           })}
         </div>
         <p className="mt-4 text-center text-[11px] leading-relaxed text-fg/35">
-          Hyperliquid and Aave are shown for comparison only. Cross-protocol moves are on the roadmap.
+          Dimmed sources are not live: Uniswap v3 import, Hyperliquid and Aave are on the roadmap.
         </p>
       </section>
     </Screen>

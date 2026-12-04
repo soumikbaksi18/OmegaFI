@@ -14,12 +14,11 @@ const rise = (delay: number) => ({
 
 export function Welcome() {
   const router = useRouter();
-  const { connect, toast } = useStore();
+  const { connect } = useStore();
 
-  const enter = (withWallet: boolean) => {
-    connect();
-    if (withWallet) toast("Demo wallet connected", "Sepolia · mock positions loaded", "info");
-    router.push("/home");
+  const { liveAvailable, chainName } = useStore();
+  const enter = async (withWallet: boolean) => {
+    if (await connect(withWallet)) router.push("/home");
   };
 
   return (
@@ -87,7 +86,9 @@ export function Welcome() {
         <button onClick={() => enter(false)} className="mt-3 w-full py-2 text-center text-[13px] text-fg/60 hover:text-fg">
           Explore with demo data →
         </button>
-        <p className="mt-1 text-center text-[11px] text-fg/35">Sepolia testnet · demo mode</p>
+        <p className="mt-1 text-center text-[11px] text-fg/35">
+          {chainName} testnet · {liveAvailable ? "live contracts" : "contracts deploying soon"}
+        </p>
       </motion.div>
     </div>
   );

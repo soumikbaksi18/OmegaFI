@@ -1,16 +1,26 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useConnection, usePublicClient } from "wagmi";
+import { connect as wagmiConnect, getConnection, getPublicClient, getWalletClient, switchChain } from "wagmi/actions";
+import type { PublicClient, WalletClient } from "viem";
 import {
+  BLOCK,
   DEMO_ADDRESS,
+  ETH_PRICE,
   INITIAL_ACTIVITY,
   INITIAL_AUTOFOLLOW,
   INITIAL_POSITIONS,
   recommend,
-  strategyById,
+  STRATEGIES as MOCK_STRATEGIES,
 } from "./mock";
-import type { ActivityItem, AutoFollowConfig, Position, Recommendation, StrategyId } from "./types";
+import type { ActivityItem, AutoFollowConfig, Position, Recommendation, Strategy, StrategyId } from "./types";
 import { usd } from "./format";
+import { chain, CHAIN_ID, deployment, wagmiConfig } from "./chain";
+import { fetchActivity, fetchLive, type LiveSnapshot } from "./live/read";
+import * as tx from "./live/write";
+import { errMessage, type OnStep, type TxCtx } from "./live/write";
 
 export type Sheet =
   | { kind: "deposit"; strategyId?: StrategyId }
@@ -22,6 +32,9 @@ export interface Toast {
   body?: string;
   tone: "ok" | "info" | "warn";
 }
+
+/** demo: mock data, nothing touches a chain. live: everything is read from and written to the contracts. */
+export type Mode = "demo" | "live";
 
 interface State {
   address: string | null;
@@ -39,7 +52,7 @@ type Action =
   | { type: "connect" }
   | { type: "deposit"; strategyId: StrategyId; usd: number }
   | { type: "migrate"; from: StrategyId; to: StrategyId; fraction: number }
-  | { type: "autoFollow"; config: AutoFollowConfig }
+  | { type: "autoFollow"; config: AutoFollowConfig; log: boolean }
   | { type: "optOut"; strategyId: StrategyId }
   | { type: "toggleHide" }
   | { type: "openScreen"; id: StrategyId | null }
@@ -59,6 +72,8 @@ const initial: State = {
   toasts: [],
 };
 
+const mockById = (id: StrategyId) => MOCK_STRATEGIES.find((s) => s.id === id)!;
+
 const fakeHash = (n: number) => `0x${(n * 2654435761 >>> 0).toString(16).padStart(8, "0").slice(0, 4)}…${(n * 40503 >>> 0).toString(16).slice(-4)}`;
 
 let seq = 100;
@@ -68,7 +83,7 @@ function log(item: Omit<ActivityItem, "id" | "day" | "time" | "txHash">): Activi
 }
 
 function upsert(positions: Position[], id: StrategyId, dUsd: number): Position[] {
-  const s = strategyById(id);
+  const s = mockById(id);
   const existing = positions.find((p) => p.strategyId === id);
   if (!existing) return [...positions, { strategyId: id, valueUsd: dUsd, shares: dUsd / s.sharePrice, pnl7dUsd: 0 }];
   return positions.map((p) =>
@@ -76,12 +91,13 @@ function upsert(positions: Position[], id: StrategyId, dUsd: number): Position[]
   );
 }
 
+// Demo-mode state machine. Live mode only uses the UI parts (sheets, toasts, autopilot UI-only fields).
 function reducer(state: State, a: Action): State {
   switch (a.type) {
     case "connect":
       return { ...state, address: DEMO_ADDRESS };
     case "deposit": {
-      const s = strategyById(a.strategyId);
+      const s = mockById(a.strategyId);
       return {
         ...state,
         positions: upsert(state.positions, a.strategyId, a.usd),
@@ -110,7 +126,7 @@ function reducer(state: State, a: Action): State {
         activity: [
           log({
             kind: "migrate",
-            title: `Migrated ${strategyById(a.from).name} → ${strategyById(a.to).name}`,
+            title: `Migrated ${mockById(a.from).name} → ${mockById(a.to).name}`,
             detail: "One unlock() · net ERC-20 transfer: 0",
             amountUsd: moved,
           }),
@@ -123,7 +139,7 @@ function reducer(state: State, a: Action): State {
         ...state,
         autoFollow: a.config,
         activity:
-          a.config.enabled !== state.autoFollow.enabled
+          a.log && a.config.enabled !== state.autoFollow.enabled
             ? [log({ kind: "auto-follow", title: a.config.enabled ? "Autopilot on" : "Autopilot off", detail: a.config.enabled ? "The hook may move you when your rules pass" : "No automatic moves" }), ...state.activity]
             : state.activity,
       };
@@ -131,7 +147,7 @@ function reducer(state: State, a: Action): State {
       return {
         ...state,
         optedOut: [...state.optedOut, a.strategyId],
-        activity: [log({ kind: "opt-out", title: `Opted out of ${strategyById(a.strategyId).pendingUpgrade?.toLabel ?? "upgrade"}`, detail: "You stay on the current policy, no fee" }), ...state.activity],
+        activity: [log({ kind: "opt-out", title: `Opted out of ${mockById(a.strategyId).pendingUpgrade?.toLabel ?? "upgrade"}`, detail: "You stay on the current policy, no fee" }), ...state.activity],
       };
     case "toggleHide":
       return { ...state, hideBalance: !state.hideBalance };
@@ -146,16 +162,43 @@ function reducer(state: State, a: Action): State {
   }
 }
 
+export interface DepositQuote {
+  weth: number;
+  usdc: number;
+  shares: number;
+}
+
+export interface GuardInfo {
+  ok: boolean;
+  deviation: number;
+  max: number;
+}
+
 interface Store extends State {
+  mode: Mode;
+  /** Live data status; "off" in demo mode. */
+  sync: "off" | "loading" | "ready" | "error";
+  chainName: string;
+  /** Contracts are deployed on the target chain, so live mode is possible. */
+  liveAvailable: boolean;
+  block: number;
+  ethUsd: number;
+  strategies: Strategy[];
+  strategy(id: StrategyId): Strategy;
+  /** Per-pool TWAP guard state ("A" | "B"); null in demo mode. */
+  guard: Record<"A" | "B", GuardInfo> | null;
   totalUsd: number;
   pnl7dUsd: number;
   recommendations: Recommendation[];
   /** epoch ms when app mounted; null during server render (keeps HTML deterministic) */
   bootedAt: number | null;
-  connect(): void;
-  deposit(strategyId: StrategyId, amountUsd: number): void;
-  migrate(from: StrategyId, to: StrategyId, fraction: number): void;
-  setAutoFollow(config: AutoFollowConfig): void;
+  connect(withWallet: boolean): Promise<boolean>;
+  quoteDeposit(strategyId: StrategyId, amountUsd: number): DepositQuote;
+  /** Demo: instant. Live: real transactions; `onStep` reports progress. Resolves with the shares minted. */
+  deposit(strategyId: StrategyId, amountUsd: number, onStep?: OnStep): Promise<{ shares: number }>;
+  migrate(from: StrategyId, to: StrategyId, fraction: number, onStep?: OnStep): Promise<{ shares: number }>;
+  setAutoFollow(config: AutoFollowConfig): Promise<void>;
+  faucet(): Promise<void>;
   optOut(strategyId: StrategyId): void;
   toggleHide(): void;
   openStrategy(id: StrategyId | null): void;
@@ -165,42 +208,236 @@ interface Store extends State {
 }
 
 const Ctx = createContext<Store | null>(null);
+const MODE_KEY = "omegafi.mode";
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initial);
   const [bootedAt, setBootedAt] = useState<number | null>(null);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time client clock read after hydration
-  useEffect(() => setBootedAt(Date.now()), []);
+  const [mode, setMode] = useState<Mode>("demo");
+  const queryClient = useQueryClient();
+  const connection = useConnection();
+  const publicClient = usePublicClient({ chainId: CHAIN_ID }) as PublicClient | undefined;
+  const user = mode === "live" ? connection.address : undefined;
+
+  useEffect(() => {
+    // one-time client reads after hydration: clock, and the mode the user chose last time
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setBootedAt(Date.now());
+    if (deployment && localStorage.getItem(MODE_KEY) === "live") setMode("live");
+  }, []);
 
   const toast = useCallback((title: string, body?: string, tone: Toast["tone"] = "ok") => {
     const id = Date.now() + Math.random();
     dispatch({ type: "toast", toast: { id, title, body, tone } });
-    setTimeout(() => dispatch({ type: "dismissToast", id }), 3800);
+    setTimeout(() => dispatch({ type: "dismissToast", id }), tone === "warn" ? 6000 : 3800);
   }, []);
 
+  const live = useQuery({
+    queryKey: ["live", CHAIN_ID, user ?? null],
+    queryFn: () => fetchLive(publicClient!, deployment!, user),
+    enabled: mode === "live" && !!deployment && !!publicClient,
+    refetchInterval: 12_000,
+  });
+  const snap: LiveSnapshot | undefined = live.data;
+
+  const activity = useQuery({
+    queryKey: ["activity", CHAIN_ID, user ?? null, snap?.block ?? 0],
+    queryFn: () => fetchActivity(publicClient!, deployment!, snap!, user),
+    enabled: mode === "live" && !!snap && !!publicClient,
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  });
+
+  // Mirror the rules stored in CuratorAutopilot into the editable config. All four are enforced on-chain.
+  // cooldown === 0 means this wallet has never saved rules: keep the app's defaults until it does.
+  const chainFollow = snap?.autoFollow;
+  useEffect(() => {
+    if (!chainFollow || chainFollow.cooldown === 0) return;
+    const next: AutoFollowConfig = {
+      enabled: chainFollow.enabled,
+      minImprovementBps: chainFollow.minGainBps,
+      maxSlippageBps: chainFollow.maxSlippageBps,
+      cooldownHours: Math.round(chainFollow.cooldown / 3600),
+      allowed: chainFollow.allowed,
+    };
+    const cur = state.autoFollow;
+    const same =
+      next.enabled === cur.enabled &&
+      next.minImprovementBps === cur.minImprovementBps &&
+      next.maxSlippageBps === cur.maxSlippageBps &&
+      next.cooldownHours === cur.cooldownHours &&
+      [...next.allowed].sort().join() === [...cur.allowed].sort().join();
+    if (!same) dispatch({ type: "autoFollow", config: next, log: false });
+  }, [chainFollow, state.autoFollow]);
+
+  /** Wallet + clients for a write, connecting and switching to the target chain if needed. */
+  const txCtx = useCallback(async (): Promise<TxCtx> => {
+    if (!deployment) throw new Error(`OmegaFI is not deployed on ${chain.name} yet`);
+    if (getConnection(wagmiConfig).status !== "connected") {
+      await wagmiConnect(wagmiConfig, { connector: wagmiConfig.connectors[0], chainId: CHAIN_ID });
+    }
+    if (getConnection(wagmiConfig).chainId !== CHAIN_ID) await switchChain(wagmiConfig, { chainId: CHAIN_ID });
+    const wallet = (await getWalletClient(wagmiConfig, { chainId: CHAIN_ID })) as unknown as WalletClient;
+    const client = getPublicClient(wagmiConfig, { chainId: CHAIN_ID }) as unknown as PublicClient;
+    return { wallet, client, dep: deployment, account: wallet.account!.address };
+  }, []);
+
+  const refresh = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ["live"] });
+    await queryClient.invalidateQueries({ queryKey: ["activity"] });
+  }, [queryClient]);
+
+  /** Run a live write with consistent error toasts; rethrows so sheets can reset their step lists. */
+  const runTx = useCallback(
+    async <T,>(label: string, fn: (ctx: TxCtx, s: LiveSnapshot) => Promise<T>): Promise<T> => {
+      try {
+        if (!snap) throw new Error("Still loading chain data. Try again in a second");
+        const result = await fn(await txCtx(), snap);
+        await refresh();
+        return result;
+      } catch (e) {
+        toast(`${label} failed`, errMessage(e), "warn");
+        throw e;
+      }
+    },
+    [snap, txCtx, refresh, toast],
+  );
+
   const value = useMemo<Store>(() => {
-    const totalUsd = state.positions.reduce((s, p) => s + p.valueUsd, 0);
-    const pnl7dUsd = state.positions.reduce((s, p) => s + p.pnl7dUsd, 0);
+    const isLive = mode === "live";
+    const strategies: Strategy[] = isLive && snap
+      ? snap.strategies.map((s) =>
+          s.pendingUpgrade?.etaTs && bootedAt !== null
+            ? { ...s, pendingUpgrade: { ...s.pendingUpgrade, etaSeconds: s.pendingUpgrade.etaTs - bootedAt / 1000 } }
+            : s,
+        )
+      : MOCK_STRATEGIES;
+    const strategy = (id: StrategyId) => strategies.find((s) => s.id === id) ?? mockById(id);
+    const positions = isLive ? (snap?.positions ?? []) : state.positions;
+    const totalUsd = positions.reduce((s, p) => s + p.valueUsd, 0);
+    const pnl7dUsd = positions.reduce((s, p) => s + p.pnl7dUsd, 0);
+    const recommendations = isLive
+      ? (snap?.recommendations ?? []).filter((r) => r.expectedGainBps >= state.autoFollow.minImprovementBps)
+      : recommend(state.positions, state.autoFollow.minImprovementBps);
+    const guard = snap
+      ? {
+          A: { ok: snap.pools.A.guardOk, deviation: snap.pools.A.deviation, max: snap.guard.maxDeviation },
+          B: { ok: snap.pools.B.guardOk, deviation: snap.pools.B.deviation, max: snap.guard.maxDeviation },
+        }
+      : null;
+
     return {
       ...state,
+      positions,
+      address: isLive ? (connection.address ?? null) : state.address,
+      activity: isLive ? (activity.data ?? []) : state.activity,
+      mode,
+      sync: !isLive ? "off" : live.isError && !snap ? "error" : snap ? "ready" : "loading",
+      chainName: chain.name,
+      liveAvailable: !!deployment,
+      block: snap?.block ?? BLOCK,
+      ethUsd: snap?.ethUsd ?? ETH_PRICE,
+      strategies,
+      strategy,
+      guard: isLive ? guard : null,
       bootedAt,
       totalUsd,
       pnl7dUsd,
-      recommendations: recommend(state.positions, state.autoFollow.minImprovementBps),
-      connect: () => dispatch({ type: "connect" }),
-      deposit: (strategyId, amountUsd) => {
-        dispatch({ type: "deposit", strategyId, usd: amountUsd });
-        toast("Deposit confirmed", `${usd(amountUsd)} into ${strategyById(strategyId).name}`);
+      recommendations,
+
+      connect: async (withWallet) => {
+        if (!withWallet || !deployment) {
+          if (withWallet) toast("Live contracts not deployed yet", `Nothing on ${chain.name} yet. Showing demo data.`, "info");
+          localStorage.setItem(MODE_KEY, "demo");
+          setMode("demo");
+          dispatch({ type: "connect" });
+          return true;
+        }
+        try {
+          if (getConnection(wagmiConfig).status !== "connected") {
+            await wagmiConnect(wagmiConfig, { connector: wagmiConfig.connectors[0], chainId: CHAIN_ID });
+          }
+          if (getConnection(wagmiConfig).chainId !== CHAIN_ID) await switchChain(wagmiConfig, { chainId: CHAIN_ID });
+          localStorage.setItem(MODE_KEY, "live");
+          setMode("live");
+          toast("Wallet connected", `${chain.name} · live contracts`, "info");
+          return true;
+        } catch (e) {
+          const msg = /provider not found|ProviderNotFound/i.test(String(e))
+            ? "No browser wallet found. Install MetaMask, or explore with demo data."
+            : errMessage(e);
+          toast("Could not connect", msg, "warn");
+          return false;
+        }
       },
-      migrate: (from, to, fraction) => {
-        dispatch({ type: "migrate", from, to, fraction });
-        toast("Migration complete", `${strategyById(from).name} → ${strategyById(to).name} in one transaction`);
+
+      quoteDeposit: (strategyId, amountUsd) => {
+        if (isLive && snap) {
+          const q = tx.quoteDeposit(snap, strategyId, amountUsd);
+          return { weth: Number(q.weth) / 1e18, usdc: Number(q.usdc) / 1e6, shares: q.sharesUi };
+        }
+        return { weth: amountUsd / 2 / ETH_PRICE, usdc: amountUsd / 2, shares: amountUsd / strategy(strategyId).sharePrice };
       },
-      setAutoFollow: (config) => {
-        dispatch({ type: "autoFollow", config });
-        toast("Autopilot rules saved", config.enabled ? "The hook enforces these on every move" : "Autopilot is off", "info");
+
+      deposit: async (strategyId, amountUsd, onStep) => {
+        const name = strategy(strategyId).name;
+        if (!isLive) {
+          dispatch({ type: "deposit", strategyId, usd: amountUsd });
+          toast("Deposit confirmed", `${usd(amountUsd)} into ${name}`);
+          return { shares: amountUsd / strategy(strategyId).sharePrice };
+        }
+        const r = await runTx("Deposit", (ctx, s) => tx.deposit(ctx, s, strategyId, amountUsd, onStep ?? (() => {})));
+        toast("Deposit confirmed", `${usd(amountUsd)} into ${name} · ${r.hash.slice(0, 10)}…`);
+        return { shares: r.shares };
       },
+
+      migrate: async (from, to, fraction, onStep) => {
+        const label = `${strategy(from).name} → ${strategy(to).name}`;
+        if (!isLive) {
+          dispatch({ type: "migrate", from, to, fraction });
+          toast("Migration complete", `${label} in one transaction`);
+          const moved = (state.positions.find((p) => p.strategyId === from)?.valueUsd ?? 0) * fraction;
+          return { shares: (moved * (1 - 0.0004)) / strategy(to).sharePrice };
+        }
+        const r = await runTx("Migration", (ctx, s) =>
+          tx.migrate(ctx, s, from, to, fraction, state.autoFollow.maxSlippageBps, onStep ?? (() => {})),
+        );
+        toast("Migration complete", `${label} in one transaction · ${r.hash.slice(0, 10)}…`);
+        return { shares: r.sharesOut };
+      },
+
+      setAutoFollow: async (config) => {
+        if (isLive) {
+          await runTx("Autopilot update", (ctx) =>
+            tx.setAutoFollow(ctx, {
+              enabled: config.enabled,
+              minGainBps: config.minImprovementBps,
+              maxSlippageBps: config.maxSlippageBps,
+              cooldownHours: config.cooldownHours,
+              allowed: config.allowed,
+            }),
+          );
+        }
+        dispatch({ type: "autoFollow", config, log: !isLive });
+        toast("Autopilot rules saved", config.enabled ? "follow() reverts unless every rule holds" : "Autopilot is off", "info");
+      },
+
+      faucet: async () => {
+        if (!isLive) {
+          toast("Test tokens minted", "1 mWETH + 5,000 mUSDC (demo)");
+          return;
+        }
+        toast("Minting test tokens", "Confirm two transactions in your wallet", "info");
+        await runTx("Faucet", (ctx) => tx.faucet(ctx));
+        toast("Test tokens minted", "1 mWETH + 5,000 mUSDC");
+      },
+
       optOut: (strategyId) => {
+        if (isLive) {
+          // On-chain, opting out means leaving before the timelock ends: migrate out, free of protocol fees.
+          dispatch({ type: "openSheet", sheet: { kind: "migrate", from: strategyId } });
+          return;
+        }
         dispatch({ type: "optOut", strategyId });
         toast("Opted out", "You keep the current policy. No fee.", "info");
       },
@@ -210,7 +447,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       toast,
       dismissToast: (id) => dispatch({ type: "dismissToast", id }),
     };
-  }, [state, bootedAt, toast]);
+  }, [state, mode, snap, live.isError, activity.data, connection.address, bootedAt, toast, runTx]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -234,5 +471,8 @@ export function useCountdown(seconds: number | undefined) {
   return left;
 }
 
-export const mmss = (s: number | null) =>
-  s === null ? "--:--" : `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+export const mmss = (s: number | null) => {
+  if (s === null) return "--:--";
+  if (s >= 3600) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+};
