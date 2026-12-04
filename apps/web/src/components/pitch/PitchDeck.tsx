@@ -135,9 +135,9 @@ export function PitchDeck() {
       </p>
 
       {notes && (
-        <div className="max-h-[30vh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#071026] px-6 py-4">
+        <div className="max-h-[38vh] shrink-0 overflow-y-auto border-t border-white/10 bg-[#071026] px-6 py-4">
           <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#6FD6FF]">Speaker notes · {idx + 1}</p>
-          <p className="max-w-[90ch] text-[16px] leading-relaxed text-[#C9D6F2]">{slide.notes}</p>
+          <p className="max-w-[90ch] whitespace-pre-line text-[16px] leading-relaxed text-[#C9D6F2]">{slide.notes}</p>
         </div>
       )}
 

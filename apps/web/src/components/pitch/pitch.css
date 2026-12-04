@@ -222,6 +222,13 @@
 .pitch .g-axis p { flex: 1; text-align: center; }
 .pitch .g-axis p:first-child { text-align: left; }
 .pitch .g-axis p:last-child { text-align: right; }
+.pitch .contracts { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 12px; }
+.pitch .ct { background: #0B1736; border: 1px solid #1E2C55; border-radius: 20px; padding: 18px 20px; }
+.pitch .ct.hot { background: #0F2A6B; border-color: #2F57C9; }
+.pitch .ct-n { font-size: 28px; font-weight: 600; color: #EEF3FF; margin: 0; }
+.pitch .ct-d { font-size: 24px; line-height: 1.3; color: #A9B8D6; margin: 6px 0 0; }
+.pitch .next { width: 900px; }
+.pitch .closer { font-size: 36px; line-height: 1.25; letter-spacing: -0.5px; }
 
 /* Stand-ins for the Slides runtime's <x-shape> and <x-icon> */
 .pitch .down { display: block; background: none; color: #DDF3FF; }
