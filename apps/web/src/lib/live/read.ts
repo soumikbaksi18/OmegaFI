@@ -372,9 +372,13 @@ const activityEvents = parseAbi([
   "event AutoFollowSet(address indexed user, bool enabled, uint16 minEdgeBps, uint16 maxLossBps)",
 ]);
 
+/** Most blocks one eth_getLogs call may span on the public Unichain Sepolia RPC. */
+const LOG_WINDOW = 1_000n;
+
 /**
  * Recent on-chain activity: the user's own deposits/withdrawals/migrations plus every rebalance and upgrade.
- * Scans at most `lookback` blocks (public RPCs cap log ranges); the backend indexer replaces this.
+ * Scans at most `lookback` blocks, in LOG_WINDOW-sized calls (public RPCs cap log ranges); the backend indexer
+ * replaces this.
  */
 export async function fetchActivity(
   client: PublicClient,
@@ -386,12 +390,22 @@ export async function fetchActivity(
   const latest = BigInt(snap.block);
   const start = BigInt(dep.startBlock);
   const fromBlock = latest > lookback && latest - lookback > start ? latest - lookback : start;
-  const logs = await client.getLogs({
-    address: [dep.vault, dep.autopilot],
-    events: activityEvents,
-    fromBlock,
-    toBlock: latest,
-  });
+  // The public Unichain RPC rejects eth_getLogs spanning more than 1,000 blocks, so scan in windows, in parallel.
+  // A failed window costs only its own events; the feed fails only if every window does.
+  const windows: [bigint, bigint][] = [];
+  for (let to = latest; to >= fromBlock; to -= LOG_WINDOW) {
+    const from = to - LOG_WINDOW + 1n > fromBlock ? to - LOG_WINDOW + 1n : fromBlock;
+    windows.push([from, to]);
+  }
+  const settled = await Promise.allSettled(
+    windows.map(([from, to]) =>
+      client.getLogs({ address: [dep.vault, dep.autopilot], events: activityEvents, fromBlock: from, toBlock: to }),
+    ),
+  );
+  if (settled.length && settled.every((r) => r.status === "rejected")) throw (settled[0] as PromiseRejectedResult).reason;
+  const logs = settled
+    .flatMap((r) => (r.status === "fulfilled" ? r.value : []))
+    .sort((x, y) => Number((x.blockNumber ?? 0n) - (y.blockNumber ?? 0n)) || (x.logIndex ?? 0) - (y.logIndex ?? 0));
 
   const blockMs = client.chain?.blockTime ?? 1000;
   const name = (id: bigint) => snap.strategies.find((s) => s.id === slugOf(dep, id))?.name ?? `#${id}`;

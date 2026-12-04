@@ -368,6 +368,19 @@ pnpm deploy:local                       # deploys and seeds OmegaFI
 pnpm --filter @omegafi/api e2e:local    # deposit, signed range, relayer, webhook
 ```
 
+### Deploying the web app (Vercel)
+
+Import the repository into Vercel and set **Root Directory** to `apps/web`. Vercel detects Next.js, and pnpm from `packageManager`, and installs the whole workspace from the root lockfile, so `@omegafi/shared` resolves. Node 22 or later.
+
+| Variable | Required | Value |
+|---|---|---|
+| `NEXT_PUBLIC_CHAIN_ID` | No | `1301` (Unichain Sepolia) is the default |
+| `NEXT_PUBLIC_RPC_URL` | No, recommended | Your own Unichain Sepolia RPC. The public one rate-limits and caps log queries at 1,000 blocks |
+
+Check a deploy locally first: `pnpm install --frozen-lockfile && pnpm build` from the repository root.
+
+The pitch deck is served at `/slides`, with a PDF download. After editing `apps/web/src/components/pitch/slides.ts`, regenerate the PDF with the app running: `pnpm --filter web pdf:pitch`.
+
 ## Glossary
 
 - **LP (liquidity provider):** someone who deposits tokens into a pool and earns trading fees.
