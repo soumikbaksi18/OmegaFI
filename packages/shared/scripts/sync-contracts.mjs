@@ -18,7 +18,9 @@ const includeLocal = process.argv.includes("--local");
 
 const ARTIFACTS = [
   { file: "CuratorHook.sol/CuratorHook.json", name: "curatorHookAbi" },
+  { file: "OmegaVault.sol/OmegaVault.json", name: "omegaVaultAbi" },
   { file: "CuratorAutopilot.sol/CuratorAutopilot.json", name: "curatorAutopilotAbi" },
+  { file: "OmegaLens.sol/OmegaLens.json", name: "omegaLensAbi" },
   { file: "DemoSwapper.sol/DemoSwapper.json", name: "demoSwapperAbi" },
   { file: "MockERC20.sol/MockERC20.json", name: "mockErc20Abi" },
   { file: "IRangePolicy.sol/IRangePolicy.json", name: "rangePolicyAbi" },

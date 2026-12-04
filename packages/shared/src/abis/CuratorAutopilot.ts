@@ -5,9 +5,9 @@ export const curatorAutopilotAbi = [
     "type": "constructor",
     "inputs": [
       {
-        "name": "_hook",
+        "name": "_vault",
         "type": "address",
-        "internalType": "contract CuratorHook"
+        "internalType": "contract OmegaVault"
       },
       {
         "name": "_checkpointInterval",
@@ -19,6 +19,19 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "function",
+    "name": "EVIDENCE_NEEDED_E4",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "FOLLOW_COOLDOWN",
     "inputs": [],
     "outputs": [
@@ -26,6 +39,19 @@ export const curatorAutopilotAbi = [
         "name": "",
         "type": "uint32",
         "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MIN_SAMPLES",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -60,7 +86,12 @@ export const curatorAutopilotAbi = [
         "internalType": "bool"
       },
       {
-        "name": "minGainBps",
+        "name": "minEdgeBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "maxLossBps",
         "type": "uint16",
         "internalType": "uint16"
       },
@@ -88,6 +119,13 @@ export const curatorAutopilotAbi = [
   {
     "type": "function",
     "name": "checkpoint",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "checkpointCount",
     "inputs": [
       {
         "name": "id",
@@ -95,15 +133,14 @@ export const curatorAutopilotAbi = [
         "internalType": "uint256"
       }
     ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "checkpointAll",
-    "inputs": [],
-    "outputs": [],
-    "stateMutability": "nonpayable"
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -117,6 +154,63 @@ export const curatorAutopilotAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "evidence",
+    "inputs": [
+      {
+        "name": "fromId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "toId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "minEdgeBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "edgeBps",
+        "type": "int256",
+        "internalType": "int256"
+      },
+      {
+        "name": "llrE4",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "samples",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "confirmed",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "executeSigner",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -162,6 +256,40 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "function",
+    "name": "followTarget",
+    "inputs": [
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "fromId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "toId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "edgeBps",
+        "type": "int256",
+        "internalType": "int256"
+      },
+      {
+        "name": "llrE4",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "getCheckpoint",
     "inputs": [
       {
@@ -192,9 +320,19 @@ export const curatorAutopilotAbi = [
             "internalType": "uint32"
           },
           {
-            "name": "trackedSecs",
-            "type": "uint32",
-            "internalType": "uint32"
+            "name": "alphaE9",
+            "type": "int64",
+            "internalType": "int64"
+          },
+          {
+            "name": "priced",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "hasAlpha",
+            "type": "bool",
+            "internalType": "bool"
           },
           {
             "name": "acc0",
@@ -203,6 +341,16 @@ export const curatorAutopilotAbi = [
           },
           {
             "name": "acc1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "per0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "per1",
             "type": "uint256",
             "internalType": "uint256"
           }
@@ -220,6 +368,43 @@ export const curatorAutopilotAbi = [
         "name": "",
         "type": "address",
         "internalType": "contract CuratorHook"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "lastCheckpoint",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "pendingSigner",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "eta",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ],
     "stateMutability": "view"
@@ -249,6 +434,19 @@ export const curatorAutopilotAbi = [
         "name": "params",
         "type": "bytes",
         "internalType": "bytes"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "poolManager",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IPoolManager"
       }
     ],
     "stateMutability": "view"
@@ -326,14 +524,14 @@ export const curatorAutopilotAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "fromAprBps",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "fromAlphaBps",
+        "type": "int256",
+        "internalType": "int256"
       },
       {
-        "name": "bestAprBps",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "bestAlphaBps",
+        "type": "int256",
+        "internalType": "int256"
       }
     ],
     "stateMutability": "view"
@@ -354,6 +552,11 @@ export const curatorAutopilotAbi = [
         "type": "tuple",
         "internalType": "struct Scorecard",
         "components": [
+          {
+            "name": "alphaBps",
+            "type": "int256",
+            "internalType": "int256"
+          },
           {
             "name": "feeAprBps",
             "type": "uint256",
@@ -414,7 +617,12 @@ export const curatorAutopilotAbi = [
         "internalType": "bool"
       },
       {
-        "name": "minGainBps",
+        "name": "minEdgeBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "maxLossBps",
         "type": "uint16",
         "internalType": "uint16"
       }
@@ -514,24 +722,13 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "function",
-    "name": "targetRange",
-    "inputs": [
-      {
-        "name": "id",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
+    "name": "vault",
+    "inputs": [],
     "outputs": [
       {
         "name": "",
-        "type": "int24",
-        "internalType": "int24"
-      },
-      {
-        "name": "",
-        "type": "int24",
-        "internalType": "int24"
+        "type": "address",
+        "internalType": "contract OmegaVault"
       }
     ],
     "stateMutability": "view"
@@ -553,7 +750,13 @@ export const curatorAutopilotAbi = [
         "internalType": "bool"
       },
       {
-        "name": "minGainBps",
+        "name": "minEdgeBps",
+        "type": "uint16",
+        "indexed": false,
+        "internalType": "uint16"
+      },
+      {
+        "name": "maxLossBps",
         "type": "uint16",
         "indexed": false,
         "internalType": "uint16"
@@ -578,13 +781,19 @@ export const curatorAutopilotAbi = [
         "internalType": "uint32"
       },
       {
-        "name": "acc0",
+        "name": "alphaE9",
+        "type": "int64",
+        "indexed": false,
+        "internalType": "int64"
+      },
+      {
+        "name": "per0",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
       },
       {
-        "name": "acc1",
+        "name": "per1",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -615,13 +824,13 @@ export const curatorAutopilotAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "fromAprBps",
-        "type": "uint256",
+        "name": "edgeBps",
+        "type": "int256",
         "indexed": false,
-        "internalType": "uint256"
+        "internalType": "int256"
       },
       {
-        "name": "toAprBps",
+        "name": "llrE4",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -659,6 +868,31 @@ export const curatorAutopilotAbi = [
       },
       {
         "name": "nonce",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "SignerProposed",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "eta",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
@@ -807,7 +1041,17 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "error",
+    "name": "NothingToMove",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "SignalExpired",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "Slippage",
     "inputs": []
   },
   {

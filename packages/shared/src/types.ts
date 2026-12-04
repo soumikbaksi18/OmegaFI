@@ -11,8 +11,13 @@ export type Deployment = {
   deployer: Address;
   aiSigner: Address;
   poolManager: Address;
+  /** CuratorHook: gates the pools and measures them. Holds no funds. */
   hook: Address;
+  /** OmegaVault: holds the liquidity. Deposits, withdrawals, migrations and token approvals go here. */
+  vault: Address;
   autopilot: Address;
+  /** OmegaLens: leaderboard, positions and exact previews. */
+  lens: Address;
   swapper: Address;
   staticWidthPolicy: Address;
   fullRangePolicy: Address;
@@ -32,6 +37,8 @@ export type Deployment = {
 
 /** CuratorAutopilot.scorecard() return value. */
 export type Scorecard = {
+  /** Proof of Alpha: one share now vs. just holding the tokens it held at the start of the window. */
+  alphaBps: bigint;
   feeAprBps: bigint;
   timeInRangeBps: bigint;
   volTicks: number;

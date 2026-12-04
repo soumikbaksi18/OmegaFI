@@ -85,51 +85,60 @@ OmegaFI/
 
 ## 3. Smart contracts
 
-### 3.0 As built (Dec 3): where the code differs from the design below
+### 3.0 As built: where the code differs from the design below
 
-The contracts are in `contracts/src`. 32 Foundry tests pass, including a fuzz test that migrate preserves value. Where the code differs from the design in this section, the code is right.
+The contracts are in `contracts/src`, and `README.md` at the repo root is the current description of the product. Where the code differs from the design in this section, the code is right.
 
-- **Two contracts, not one.** Everything in one hook was 29 KB, over the 24 KB limit, so it is split:
-  - **`CuratorHook`** (23.6 KB) does the parts that touch money:
-    - the vault (ERC-6909 shares)
-    - the oracle
-    - the time-in-range and fees-per-share counters
-    - `deposit`, `withdraw`, `migrate`, `rebalance`
-    - the TWAP guard
-  - **`CuratorAutopilot`** (12.9 KB) does suggestions and automation:
-    - `scorecard`, `recommend`, `targetRange`
-    - auto-follow (`setAutoFollow`, `follow`)
-    - AI signals (`setSigner`, `rebalanceWithSignal`)
-    - the upgrade timelock (`propose`, `cancel`, `executeUpgrade`)
-    - scorecard checkpoints (`checkpoint`, `checkpointAll`, which keepers call hourly)
-  - The autopilot can reach the hook only through `migrateFor`, `rebalanceTo` and `setPolicy`. The hook still checks every range and the TWAP guard itself.
-- **Hook flags:** `afterInitialize`, `beforeAddLiquidity` (reverts for anyone other than the hook) and `afterSwap` (oracle and counters). There is no `beforeSwap`. The oracle accumulates the tick after each swap, the way v3 does, so a move within one block counts for zero time.
-- **AI signals** are verified in the autopilot as personal_sign over a hash with chain id, autopilot address, strategy id, nonce, range and deadline. There is no `AgentSignalPolicy`. The hook rejects any range that is not aligned to the tick spacing, is wider than 40,000 ticks, or does not contain the TWAP.
-- **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes, a price limit of ±`maxDeviation` ticks, and runs only after the TWAP guard. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
-- **Libraries in use:** `TickOracle` and `RangeMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`.
-- **Not built yet:** `V3Importer` and the successor-hook migration.
+- **Four contracts.** A contract can be at most 24 KB, and the hook's code runs on every swap, so the work is split by role:
+  - **`CuratorHook`** (5.8 KB) is the gate and the measuring instrument. It holds no funds.
+    - only the vault may add liquidity; donations are refused
+    - the TWAP and volatility oracle
+    - time in range per strategy, written only when the price crosses a range edge
+  - **`OmegaVault`** (21.7 KB) holds the funds:
+    - ERC-6909 shares, one id per strategy
+    - `deposit`, `withdraw`, `migrate`, `rebalance`, `poke`
+    - the TWAP guard, the rebalance cooldown and range validation
+    - `simulate`, which runs any operation and rolls it back (used by the lens)
+  - **`CuratorAutopilot`** (15.3 KB) measures and automates:
+    - `checkpoint` (all strategies at once, which keepers call on a timer)
+    - `scorecard` (alpha versus holding, fee APR, time in range), `recommend`
+    - `evidence`, `followTarget`, `setAutoFollow`, `follow`
+    - signed ranges (`setSigner`, `rebalanceWithSignal`)
+    - the upgrade timelock (`proposeUpgrade`, `cancelUpgrade`, `executeUpgrade`)
+  - **`OmegaLens`** (7.9 KB) is read-only: `leaderboard`, `positions`, `market`, `targetRange`, previews and `wouldAccept`.
+  - The autopilot can reach the vault only through `migrateFor`, `rebalanceTo` and `setPolicy`. The vault still checks every range, the cooldown and the TWAP guard itself.
+- **Hook flags:** `afterInitialize`, `beforeAddLiquidity` (reverts for anyone other than the vault), `afterSwap` (oracle and time in range) and `beforeDonate` (always reverts). There is no `beforeSwap`. The oracle accumulates the tick after each swap, the way v3 does, so a move within one block counts for zero time.
+- **Guard defaults:** 30-minute TWAP, 100 ticks of allowed deviation, 4 hours between rebalances of a strategy that is in range and 10 minutes once it is out. Price-sensitive actions also need liquidity at the current price.
+- **Migration pricing.** The part of a position that matches the destination's token mix moves free. The rest is priced at the worse of spot and TWAP and pays the pool fee to the destination's holders.
+- **Signed ranges** are verified in the autopilot as personal_sign over a hash with chain id, autopilot address, strategy id, nonce, range and deadline. There is no `AgentSignalPolicy`. The vault rejects any range that is not aligned to the tick spacing, is wider than 40,000 ticks, or does not hold the TWAP at least `maxDeviation` ticks and a quarter of the range's width from either edge. A new signer is timelocked once the strategy has LPs.
+- **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes, a price limit at the edge of the guard band around the TWAP, and is skipped when the pool has no other liquidity. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
+- **Auto-follow** acts on a sequential likelihood-ratio test over the checkpoint history, not on a single APR comparison, and enforces the user's own loss limit.
+- **Also built:** the volume map in the hook, `VolumeSeekerPolicy`, `V3Importer`, and `OmegaReactive` / `OmegaKeeper` for Reactive Network.
+- **Seeding:** the first deposit into a strategy must come from its curator or the owner.
+- **Libraries in use:** `TickOracle`, `RangeMath` and `PositionMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`, `VolumeSeeker`.
+- **Not built yet:** see the status table in `README.md`.
 
 ### 3.0.1 Deploy and seed (Dec 4)
 
 - **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimates about 22.6M gas, roughly 0.00002 ETH. Verification runs on Blockscout and needs no API key.
 - **`script/01_DeployOmega.s.sol`** does the whole demo in one run. With `--broadcast` it writes `contracts/deployments/<chainId>.json`. It:
   - deploys the mWETH (18 decimals) and mUSDC (6 decimals) test tokens, whose `mint` is public so they double as a faucet;
-  - deploys the hook at a mined CREATE2 address, plus the autopilot, the three policies and `DemoSwapper`;
+  - deploys the hook at a mined CREATE2 address, plus the vault, the autopilot, the lens, the three policies and `DemoSwapper`;
   - sets up pool A (0.30%, spacing 60) and pool B (0.05%, spacing 10) at $3,412.58;
   - creates the strategies: Wide (±3000 ticks) and Tight (±600) on A, Adaptive (volatility ×3, half-width 600–4000) and AI Pilot (±400, with an AI signer) on B;
   - seeds deposits sized to the app's TVLs, writes the first checkpoint, then runs swap volume.
-- **`script/02_Churn.s.sol`** generates swap volume on both pools and checkpoints whichever strategies are due. It's safe to re-run, and it keeps the scorecards moving until the backend keeper takes over.
+- **`script/02_Churn.s.sol`** generates swap volume on both pools and writes a checkpoint if one is due and prices have settled. It's safe to re-run, and it keeps the scorecards moving until the backend keeper takes over.
 - **`src/demo/DemoSwapper.sol`** is a minimal exact-input swapper used for testnet volume. It is not a production router.
 - **`packages/shared` (`@omegafi/shared`)** holds typed ABIs (`as const`), deployments by chain id, chain and explorer helpers, and the app slug to strategy id map. Regenerate it with `pnpm sync:contracts`.
 - **Root scripts:** `pnpm deploy:unichain` (deploy, verify, then sync), `pnpm churn:unichain`, `pnpm deploy:local` (anvil), `pnpm contracts:test`.
 - **Swap gas overhead** (`test_gas_swapOverhead`, compared with a hookless pool holding the same positions):
 
-  | Case | Overhead |
+  | Case (8 strategies in the pool, all storage cold) | Overhead |
   |---|---|
-  | Typical swap | +27k |
-  | Swap that writes a new oracle observation | +67k with 2 strategies, +77k with 4 |
+  | Typical swap | +33k |
+  | Swap that writes a new oracle observation | +57k |
 
-  The higher figure occurs at most once a minute per pool, and only while the 48-slot ring is being filled for the first time.
+  Each extra strategy adds about 1.5k. The higher figure occurs at most once a minute per pool, and only while the 48-slot ring is being filled for the first time.
 
 ### 3.1 Hook permissions
 

@@ -19,6 +19,8 @@ import {V4PoolManagerDeployer} from "hookmate/artifacts/V4PoolManager.sol";
 
 import {OmegaScript} from "./base/OmegaScript.sol";
 import {CuratorHook} from "../src/CuratorHook.sol";
+import {OmegaVault} from "../src/OmegaVault.sol";
+import {OmegaLens} from "../src/OmegaLens.sol";
 import {CuratorAutopilot} from "../src/CuratorAutopilot.sol";
 import {StaticWidthPolicy} from "../src/policies/StaticWidthPolicy.sol";
 import {FullRangePolicy} from "../src/policies/FullRangePolicy.sol";
@@ -27,7 +29,8 @@ import {DemoSwapper} from "../src/demo/DemoSwapper.sol";
 
 /// @notice Deploys the whole OmegaFI demo in one run and seeds it so the app has real numbers:
 ///   1. mWETH (18 dec) and mUSDC (6 dec) test tokens; `mint` is public, so they double as a faucet
-///   2. CuratorHook at a mined address (CREATE2), CuratorAutopilot, the three range policies, DemoSwapper
+///   2. CuratorHook at a mined address (CREATE2), OmegaVault, CuratorAutopilot, OmegaLens, the three range
+///      policies, DemoSwapper
 ///   3. Pool A (0.30%, spacing 60) and pool B (0.05%, spacing 10), both mWETH/mUSDC at ETH_PRICE
 ///   4. Strategies matching the app: Wide + Tight on A, Adaptive + AI Pilot on B
 ///   5. Seed deposits, the first scorecard checkpoint, then swap volume so fees start accruing
@@ -41,7 +44,9 @@ contract DeployOmega is OmegaScript {
         MockERC20 weth;
         MockERC20 usdc;
         CuratorHook hook;
+        OmegaVault vault;
         CuratorAutopilot autopilot;
+        OmegaLens lens;
         StaticWidthPolicy staticPolicy;
         FullRangePolicy fullRange;
         VolatilityPolicy volPolicy;
@@ -76,8 +81,11 @@ contract DeployOmega is OmegaScript {
         d.usdc = new MockERC20("Mock USD Coin", "mUSDC", 6);
 
         d.hook = _deployHook(d.poolManager, d.deployer);
-        d.autopilot = new CuratorAutopilot(d.hook, checkpointInterval);
-        d.hook.setAutopilot(address(d.autopilot));
+        d.vault = new OmegaVault(d.poolManager, d.hook, d.deployer);
+        d.hook.setVault(address(d.vault));
+        d.autopilot = new CuratorAutopilot(d.vault, checkpointInterval);
+        d.vault.setAutopilot(address(d.autopilot));
+        d.lens = new OmegaLens(d.autopilot);
         d.staticPolicy = new StaticWidthPolicy();
         d.fullRange = new FullRangePolicy();
         d.volPolicy = new VolatilityPolicy();
@@ -94,18 +102,18 @@ contract DeployOmega is OmegaScript {
         d.poolManager.initialize(d.keyB, sqrtP);
 
         // ---- strategies (the app's four cards)
-        d.wide = d.hook.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(3000)), d.deployer);
-        d.tight = d.hook.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(600)), d.deployer);
+        d.wide = d.vault.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(3000)), d.deployer);
+        d.tight = d.vault.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(600)), d.deployer);
         d.adaptive =
-            d.hook.createStrategy(d.keyB, d.volPolicy, abi.encode(uint32(3), int24(600), int24(4000)), d.deployer);
-        d.aiPilot = d.hook.createStrategy(d.keyB, d.staticPolicy, abi.encode(int24(400)), d.deployer);
+            d.vault.createStrategy(d.keyB, d.volPolicy, abi.encode(uint32(3), int24(600), int24(4000)), d.deployer);
+        d.aiPilot = d.vault.createStrategy(d.keyB, d.staticPolicy, abi.encode(int24(400)), d.deployer);
         d.autopilot.setSigner(d.aiPilot, d.aiSigner);
 
         // ---- seed liquidity (USD sizes roughly match the app's demo TVLs)
         d.weth.mint(d.deployer, 1_000 ether);
         d.usdc.mint(d.deployer, 4_000_000e6);
-        _approve(address(d.weth), address(d.hook));
-        _approve(address(d.usdc), address(d.hook));
+        _approve(address(d.weth), address(d.vault));
+        _approve(address(d.usdc), address(d.vault));
         _approve(address(d.weth), address(d.swapper));
         _approve(address(d.usdc), address(d.swapper));
         _seed(d, d.wide, 206_000, ethPrice);
@@ -114,7 +122,7 @@ contract DeployOmega is OmegaScript {
         _seed(d, d.aiPilot, 95_000, ethPrice);
 
         // ---- first scorecard snapshot, then volume so fees accrue against it
-        d.autopilot.checkpointAll();
+        d.autopilot.checkpoint();
         _churn(d.swapper, d.keyA, address(d.weth), rounds, 8 ether);
         _churn(d.swapper, d.keyB, address(d.weth), rounds, 6 ether);
         vm.stopBroadcast();
@@ -126,7 +134,10 @@ contract DeployOmega is OmegaScript {
     // ---------------------------------------------------------------- helpers
 
     function _deployHook(IPoolManager pm, address owner) internal returns (CuratorHook hook) {
-        uint160 flags = uint160(Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_SWAP_FLAG);
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_SWAP_FLAG
+                | Hooks.BEFORE_DONATE_FLAG
+        );
         bytes memory args = abi.encode(pm, owner);
         (address expected, bytes32 salt) = HookMiner.find(CREATE2_FACTORY, flags, type(CuratorHook).creationCode, args);
         hook = new CuratorHook{salt: salt}(pm, owner);
@@ -138,7 +149,7 @@ contract DeployOmega is OmegaScript {
         uint256 usdc = usdPerSide * 1e6;
         uint256 weth = FullMath.mulDiv(usdc, 1e18, ethPrice);
         (uint256 a0, uint256 a1) = address(d.weth) < address(d.usdc) ? (weth, usdc) : (usdc, weth);
-        d.hook.deposit(id, a0, a1, 0);
+        d.vault.deposit(id, a0, a1, 0);
     }
 
     /// @dev sqrt(amount1 / amount0) in Q64.96, for 1 mWETH = `ethPrice` mUSDC (6 decimals).
@@ -150,7 +161,9 @@ contract DeployOmega is OmegaScript {
     function _log(Deployed memory d) internal pure {
         console2.log("PoolManager      ", address(d.poolManager));
         console2.log("CuratorHook      ", address(d.hook));
+        console2.log("OmegaVault       ", address(d.vault));
         console2.log("CuratorAutopilot ", address(d.autopilot));
+        console2.log("OmegaLens        ", address(d.lens));
         console2.log("DemoSwapper      ", address(d.swapper));
         console2.log("mWETH            ", address(d.weth));
         console2.log("mUSDC            ", address(d.usdc));
@@ -166,7 +179,9 @@ contract DeployOmega is OmegaScript {
         vm.serializeAddress(o, "aiSigner", d.aiSigner);
         vm.serializeAddress(o, "poolManager", address(d.poolManager));
         vm.serializeAddress(o, "hook", address(d.hook));
+        vm.serializeAddress(o, "vault", address(d.vault));
         vm.serializeAddress(o, "autopilot", address(d.autopilot));
+        vm.serializeAddress(o, "lens", address(d.lens));
         vm.serializeAddress(o, "swapper", address(d.swapper));
         vm.serializeAddress(o, "staticWidthPolicy", address(d.staticPolicy));
         vm.serializeAddress(o, "fullRangePolicy", address(d.fullRange));

@@ -12,7 +12,7 @@ import {OmegaScript} from "./base/OmegaScript.sol";
 import {CuratorAutopilot} from "../src/CuratorAutopilot.sol";
 import {DemoSwapper} from "../src/demo/DemoSwapper.sol";
 
-/// @notice Re-runnable testnet heartbeat: swap volume on both pools, then checkpoint every strategy that is due.
+/// @notice Re-runnable testnet heartbeat: swap volume on both pools, then checkpoint every strategy if a checkpoint is due.
 /// Keeps the scorecards moving between demo sessions until the backend keeper takes this over.
 /// Reads deployments/<chainId>.json written by 01_DeployOmega. Env: CHURN_ROUNDS (default 3).
 contract Churn is OmegaScript {
@@ -38,7 +38,12 @@ contract Churn is OmegaScript {
         _approve(usdc, address(swapper));
         _churn(swapper, keyA, weth, rounds, 8 ether);
         _churn(swapper, keyB, weth, rounds, 6 ether);
-        autopilot.checkpointAll();
+        // a checkpoint is refused while it is too soon or while a pool's price is still settling after the swaps
+        try autopilot.checkpoint() {
+            console2.log("checkpoint written");
+        } catch {
+            console2.log("checkpoint not due or price unsettled; skipped");
+        }
         vm.stopBroadcast();
 
         console2.log("churned rounds per pool:", rounds);

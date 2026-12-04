@@ -2,145 +2,83 @@
 pragma solidity ^0.8.26;
 
 import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
-import {CurrencySettler} from "@openzeppelin/uniswap-hooks/src/utils/CurrencySettler.sol";
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
-import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
-import {SqrtPriceMath} from "@uniswap/v4-core/src/libraries/SqrtPriceMath.sol";
-import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
-import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
-import {LiquidityAmounts} from "@uniswap/v4-periphery/src/libraries/LiquidityAmounts.sol";
 
-import {ERC6909TokenSupply} from "@openzeppelin/contracts/token/ERC6909/extensions/ERC6909TokenSupply.sol";
-import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-
-import {IRangePolicy, RangeContext} from "./interfaces/IRangePolicy.sol";
 import {TickOracle} from "./libraries/TickOracle.sol";
 
 /// @title CuratorHook
-/// @notice A self-curating Uniswap v4 hook. Each pool that uses it is a marketplace of liquidity strategies.
-///  - Measure:   every swap updates each strategy's scorecard (fees earned per share, time in range).
-///  - Execute:   `migrate()` moves a position between strategies in one transaction with zero ERC-20 transfers
-///               (flash accounting: liquidity removed from one range settles liquidity added to another).
-///  - Rebalance: anyone may re-centre an out-of-range strategy; every price-sensitive action sits behind a
-///               TWAP guard enforced here, whoever calls it.
-/// Suggestion and automation (scorecards, recommend, auto-follow, AI range signals, upgrade timelock) live in
-/// CuratorAutopilot, which drives this contract only through the `onlyAutopilot` entry points below.
-/// Shares are ERC-6909 tokens on this contract, id = strategy id.
-contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, ReentrancyGuardTransient, Ownable {
+/// @notice The gate and the measuring instrument of OmegaFI. It holds no funds.
+///  - Gate:    only the OmegaVault may add liquidity to a pool that uses this hook, and donations are refused,
+///             so every unit of liquidity and every fee in the pool is accounted for by a strategy.
+///  - Measure: after every swap it feeds its own TWAP + volatility oracle, updates each strategy's
+///             time-in-range, and adds the swap to the pool's volume map (how much traded at each price band).
+///             Nobody reports these numbers; they come from the swaps themselves.
+/// Funds, shares, migration and rebalancing live in OmegaVault.
+contract CuratorHook is BaseHook {
     using StateLibrary for IPoolManager;
     using TickOracle for TickOracle.State;
-    using CurrencySettler for Currency;
 
-    // ---------------------------------------------------------------- constants
-
-    uint256 public constant MIN_SHARES = 1000; // burned to a dead address on first deposit (inflation guard)
-    address internal constant DEAD = address(0xdEaD);
-    uint256 public constant MAX_STRATEGIES_PER_POOL = 4; // bounds the afterSwap loop
-    uint256 public constant MAX_STRATEGIES = 16; // bounds the autopilot's recommend() loop
     uint32 public constant ORACLE_MIN_INTERVAL = 60;
-    int24 public constant MAX_RANGE_WIDTH = 40_000; // cap on externally proposed ranges
+    uint256 public constant MAX_STRATEGIES_PER_POOL = 8; // bounds the afterSwap loop
+    /// @notice The volume map is kept per day; readers add today's and yesterday's, so they always see 24-48h.
+    uint32 public constant VOLUME_EPOCH = 1 days;
 
-    // ---------------------------------------------------------------- types
-
-    struct Strategy {
-        PoolKey key;
-        IRangePolicy policy;
-        address curator;
+    /// @notice A strategy's range and how long the pool price has spent inside it. One storage slot.
+    /// Written only when the price crosses a range edge (or the range changes), not on every swap.
+    struct Tracker {
         int24 tickLower;
         int24 tickUpper;
-        uint128 liquidity;
-        uint128 idle0; // held as PoolManager ERC-6909 claims by this hook
-        uint128 idle1;
-        // live scorecard
-        uint32 inRangeSecs;
-        uint32 trackedSecs;
-        uint32 lastTrackTs;
-        uint256 acc0; // realized fees per share, 1e18-scaled, token0
-        uint256 acc1;
-        bytes params;
+        uint32 inRangeSecs; // settled in-range time, up to `sinceTs`
+        uint32 sinceTs; // start of the current in-range stretch (meaningful only while in range)
+        uint32 createdTs;
     }
 
-    struct Guard {
-        uint32 twapWindow;
-        int24 maxDeviation; // max |spot - twap| in ticks for price-sensitive actions
-    }
+    address public immutable deployer;
+    /// @notice The OmegaVault: the only liquidity provider these pools accept.
+    address public vault;
 
-    enum Op {
-        Deposit,
-        Withdraw,
-        Migrate,
-        Rebalance,
-        Poke
-    }
-
-    // ---------------------------------------------------------------- storage
-
-    uint256 public strategyCount;
-    uint256[] internal _allIds;
-    mapping(uint256 id => Strategy) internal _strategies;
-    mapping(PoolId => uint256[]) internal _poolStrategies;
     mapping(PoolId => TickOracle.State) internal _oracles;
+    mapping(PoolId => uint256[]) internal _poolStrategies;
+    mapping(uint256 id => Tracker) internal _trackers;
+    /// @dev token1 volume per price band: key = (epoch << 24) | uint24(band), band = floor(tick / tickSpacing)
+    mapping(PoolId => mapping(uint256 => uint256)) internal _volume;
 
-    Guard public guard;
-    /// @notice CuratorAutopilot: may migrate opted-in users, apply validated ranges and swap policies after a timelock.
-    address public autopilot;
-
-    // ---------------------------------------------------------------- events & errors
-
-    event StrategyCreated(uint256 indexed id, PoolId indexed poolId, address policy, address curator, bytes params);
-    event Deposit(uint256 indexed id, address indexed user, uint256 shares, uint256 amount0, uint256 amount1);
-    event Withdraw(uint256 indexed id, address indexed user, uint256 shares, uint256 amount0, uint256 amount1);
-    event Migrate(
-        address indexed user, uint256 indexed fromId, uint256 indexed toId, uint256 sharesIn, uint256 sharesOut
-    );
-    event Rebalance(uint256 indexed id, int24 tickLower, int24 tickUpper, uint128 liquidity, bool signal);
+    event VaultSet(address vault);
     event OutOfRange(uint256 indexed id, int24 tick);
-    event PolicySet(uint256 indexed id, address policy, bytes params);
-    event AutopilotSet(address autopilot);
 
-    error OnlyHookLiquidity();
-    error UnknownStrategy();
-    error WrongHook();
-    error NativeNotSupported();
+    error OnlyVaultLiquidity();
+    error DonationsDisabled();
+    error NotVault();
+    error NotDeployer();
+    error VaultAlreadySet();
     error TooManyStrategies();
-    error PairMismatch();
-    error Slippage();
-    error ZeroShares();
-    error PriceGuard(int24 spot, int24 twap);
-    error InRange();
-    error BadRange();
-    error NotAutopilot();
-    error AutopilotAlreadySet();
 
-    modifier exists(uint256 id) {
-        _exists(id);
-        _;
+    constructor(IPoolManager _manager, address _deployer) BaseHook(_manager) {
+        deployer = _deployer;
     }
 
-    modifier onlyAutopilot() {
-        if (msg.sender != autopilot) revert NotAutopilot();
-        _;
-    }
-
-    constructor(IPoolManager _manager, address _owner) BaseHook(_manager) Ownable(_owner) {
-        guard = Guard({twapWindow: 30 minutes, maxDeviation: 500});
+    /// @notice One-time wiring (the vault is deployed after the hook, since it needs the hook's address).
+    function setVault(address _vault) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (vault != address(0)) revert VaultAlreadySet();
+        vault = _vault;
+        emit VaultSet(_vault);
     }
 
     // ================================================================ hook permissions & callbacks
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory p) {
-        p.afterInitialize = true;
-        p.beforeAddLiquidity = true; // liquidity in these pools is managed only through strategies
-        p.afterSwap = true; // oracle + scorecards
+        p.afterInitialize = true; // start the oracle
+        p.beforeAddLiquidity = true; // liquidity only through the vault's strategies
+        p.afterSwap = true; // oracle + time in range
+        p.beforeDonate = true; // fees can only come from swaps
     }
 
     function _afterInitialize(address, PoolKey calldata key, uint160, int24 tick) internal override returns (bytes4) {
@@ -148,595 +86,138 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
         return this.afterInitialize.selector;
     }
 
-    /// @dev The hook's own modifyLiquidity calls skip this (v4 does not call a hook for its own actions),
-    /// so this only ever fires for outsiders.
-    function _beforeAddLiquidity(address, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+    function _beforeAddLiquidity(address sender, PoolKey calldata, ModifyLiquidityParams calldata, bytes calldata)
+        internal
+        view
+        override
+        returns (bytes4)
+    {
+        if (sender != vault) revert OnlyVaultLiquidity();
+        return this.beforeAddLiquidity.selector;
+    }
+
+    /// @dev A donation would pay "fees" to in-range strategies without any trading, which could be used to fake a
+    /// strategy's measured performance. Refusing them keeps every recorded fee tied to a real swap.
+    function _beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata)
         internal
         pure
         override
         returns (bytes4)
     {
-        revert OnlyHookLiquidity();
+        revert DonationsDisabled();
     }
 
-    function _afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
+    function _afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta delta, bytes calldata)
         internal
         override
         returns (bytes4, int128)
     {
-        _onSwap(key.toId());
-        return (this.afterSwap.selector, 0);
-    }
-
-    /// @dev Measure: credit time-in-range to every strategy for the period that just ended, then feed the oracle.
-    /// Runs after every swap, including the hook's own rebalance swaps (which v4 does not route through the hook).
-    function _onSwap(PoolId poolId) internal {
+        PoolId poolId = key.toId();
         TickOracle.State storage o = _oracles[poolId];
         int24 prevTick = o.lastTick;
         (, int24 tick,,) = poolManager.getSlot0(poolId);
 
-        uint256[] storage ids = _poolStrategies[poolId];
-        for (uint256 i; i < ids.length; ++i) {
-            Strategy storage s = _strategies[ids[i]];
-            _track(s, prevTick);
-            bool wasIn = prevTick >= s.tickLower && prevTick < s.tickUpper;
-            if (wasIn && (tick < s.tickLower || tick >= s.tickUpper) && s.liquidity > 0) emit OutOfRange(ids[i], tick);
+        // volume map: credit the swap's token1 leg to the band halfway between where it started and ended
+        {
+            int128 a1 = delta.amount1();
+            _volume[poolId][_volumeKey(
+                uint32(block.timestamp) / VOLUME_EPOCH, _band((prevTick + tick) / 2, key.tickSpacing)
+            )] += uint256(uint128(a1 < 0 ? -a1 : a1));
+        }
+
+        if (tick != prevTick) {
+            uint32 t = uint32(block.timestamp);
+            uint256[] storage ids = _poolStrategies[poolId];
+            for (uint256 i; i < ids.length; ++i) {
+                Tracker storage k = _trackers[ids[i]];
+                (int24 lower, int24 upper) = (k.tickLower, k.tickUpper);
+                bool wasIn = prevTick >= lower && prevTick < upper;
+                bool isIn = tick >= lower && tick < upper;
+                if (wasIn == isIn) continue;
+                if (wasIn) {
+                    k.inRangeSecs += t - k.sinceTs;
+                    emit OutOfRange(ids[i], tick);
+                } else {
+                    k.sinceTs = t;
+                }
+            }
         }
         o.update(tick, ORACLE_MIN_INTERVAL);
+        return (this.afterSwap.selector, 0);
     }
 
-    // ================================================================ curation (owner / curator)
+    // ================================================================ vault entry point
 
-    /// @notice List a strategy on a pool. The pool must already be initialized with this hook.
-    function createStrategy(PoolKey calldata key, IRangePolicy policy, bytes calldata params, address curator)
-        external
-        onlyOwner
-        returns (uint256 id)
-    {
-        if (address(key.hooks) != address(this)) revert WrongHook();
-        if (key.currency0.isAddressZero()) revert NativeNotSupported();
-        PoolId poolId = key.toId();
-        if (_poolStrategies[poolId].length >= MAX_STRATEGIES_PER_POOL || _allIds.length >= MAX_STRATEGIES) {
-            revert TooManyStrategies();
-        }
-
-        id = ++strategyCount;
-        Strategy storage s = _strategies[id];
-        s.key = key;
-        s.policy = policy;
-        s.params = params;
-        s.curator = curator;
-        (s.tickLower, s.tickUpper) = _policyRange(s);
-        s.lastTrackTs = uint32(block.timestamp);
-        _poolStrategies[poolId].push(id);
-        _allIds.push(id);
-
-        emit StrategyCreated(id, poolId, address(policy), curator, params);
-    }
-
-    function setGuard(uint32 twapWindow, int24 maxDeviation) external onlyOwner {
-        guard = Guard(twapWindow, maxDeviation);
-    }
-
-    /// @notice One-time wiring of the autopilot (it is deployed after the hook, since it needs the hook's address).
-    function setAutopilot(address _autopilot) external onlyOwner {
-        if (autopilot != address(0)) revert AutopilotAlreadySet();
-        autopilot = _autopilot;
-        emit AutopilotSet(_autopilot);
-    }
-
-    // ================================================================ LP actions
-
-    /// @notice Deposit up to (amount0Max, amount1Max), pro-rata to the strategy's current holdings.
-    /// The caller must have approved this contract for both tokens.
-    function deposit(uint256 id, uint256 amount0Max, uint256 amount1Max, uint256 minShares)
-        external
-        nonReentrant
-        exists(id)
-        returns (uint256 shares, uint256 amount0, uint256 amount1)
-    {
-        (shares, amount0, amount1) = abi.decode(
-            poolManager.unlock(abi.encode(Op.Deposit, abi.encode(id, msg.sender, amount0Max, amount1Max))),
-            (uint256, uint256, uint256)
-        );
-        if (shares < minShares) revert Slippage();
-        emit Deposit(id, msg.sender, shares, amount0, amount1);
-    }
-
-    /// @notice Burn `shares` for a pro-rata slice of the strategy's liquidity and idle balances.
-    function withdraw(uint256 id, uint256 shares, uint256 amount0Min, uint256 amount1Min, address to)
-        external
-        nonReentrant
-        exists(id)
-        returns (uint256 amount0, uint256 amount1)
-    {
-        if (shares == 0) revert ZeroShares();
-        (amount0, amount1) = abi.decode(
-            poolManager.unlock(abi.encode(Op.Withdraw, abi.encode(id, msg.sender, shares, to))), (uint256, uint256)
-        );
-        if (amount0 < amount0Min || amount1 < amount1Min) revert Slippage();
-        emit Withdraw(id, msg.sender, shares, amount0, amount1);
-    }
-
-    /// @notice Move `shares` of `fromId` into `toId` in one transaction. No tokens leave the PoolManager.
-    function migrate(uint256 fromId, uint256 toId, uint256 shares, uint256 minSharesOut)
-        external
-        nonReentrant
-        returns (uint256 sharesOut)
-    {
-        sharesOut = _migrate(msg.sender, fromId, toId, shares, minSharesOut);
-    }
-
-    /// @notice Auto-follow: the autopilot moves a user who opted in there. The TWAP guard still applies.
-    function migrateFor(address user, uint256 fromId, uint256 toId, uint256 shares, uint256 minSharesOut)
-        external
-        nonReentrant
-        onlyAutopilot
-        returns (uint256 sharesOut)
-    {
-        sharesOut = _migrate(user, fromId, toId, shares, minSharesOut);
-    }
-
-    // ================================================================ rebalancing
-
-    /// @notice Re-centre an out-of-range strategy on its policy's range. Permissionless, TWAP-guarded.
-    /// The curator may also call it while in range (e.g. after an upgrade).
-    function rebalance(uint256 id) external nonReentrant exists(id) {
-        Strategy storage s = _strategies[id];
-        if (msg.sender != s.curator) {
-            (, int24 tick,,) = poolManager.getSlot0(s.key.toId());
-            if (tick >= s.tickLower && tick < s.tickUpper) revert InRange();
-        }
-        (int24 lower, int24 upper) = _policyRange(s);
-        _rebalance(id, lower, upper, false);
-    }
-
-    /// @notice Apply a range proposed off-chain (an AI signal verified by the autopilot). The hook itself checks
-    /// it: aligned, within usable ticks, at most MAX_RANGE_WIDTH wide, containing the TWAP, and the TWAP guard passes.
-    function rebalanceTo(uint256 id, int24 tickLower, int24 tickUpper) external nonReentrant onlyAutopilot exists(id) {
-        Strategy storage s = _strategies[id];
-        int24 spacing = s.key.tickSpacing;
-        int24 twap = _oracles[s.key.toId()].twapTick(guard.twapWindow);
-        if (
-            tickLower >= tickUpper || tickLower % spacing != 0 || tickUpper % spacing != 0
-                || tickLower < TickMath.minUsableTick(spacing) || tickUpper > TickMath.maxUsableTick(spacing)
-                || tickUpper - tickLower > MAX_RANGE_WIDTH || twap < tickLower || twap >= tickUpper
-        ) revert BadRange();
-        _rebalance(id, tickLower, tickUpper, true);
-    }
-
-    /// @notice Swap a strategy's policy. Only reachable through the autopilot's timelocked upgrade flow.
-    function setPolicy(uint256 id, IRangePolicy policy, bytes calldata params) external onlyAutopilot exists(id) {
-        Strategy storage s = _strategies[id];
-        s.policy = policy;
-        s.params = params;
-        emit PolicySet(id, address(policy), params);
-    }
-
-    /// @notice Collect accrued fees into the strategy's idle balance. Permissionless.
-    function poke(uint256 id) external nonReentrant exists(id) {
-        poolManager.unlock(abi.encode(Op.Poke, abi.encode(id)));
-    }
-
-    // ================================================================ unlock callback
-
-    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
-        (Op op, bytes memory args) = abi.decode(data, (Op, bytes));
-        if (op == Op.Deposit) {
-            (uint256 id, address user, uint256 a0, uint256 a1) = abi.decode(args, (uint256, address, uint256, uint256));
-            return _deposit(id, user, a0, a1);
-        }
-        if (op == Op.Withdraw) {
-            (uint256 id, address user, uint256 shares, address to) =
-                abi.decode(args, (uint256, address, uint256, address));
-            return _withdraw(id, user, shares, to);
-        }
-        if (op == Op.Migrate) {
-            (uint256 fromId, uint256 toId, address user, uint256 shares) =
-                abi.decode(args, (uint256, uint256, address, uint256));
-            return abi.encode(_migrateLocked(fromId, toId, user, shares));
-        }
-        if (op == Op.Rebalance) {
-            (uint256 id, int24 lower, int24 upper) = abi.decode(args, (uint256, int24, int24));
-            _rebalanceLocked(id, lower, upper);
-            return "";
-        }
-        _poke(abi.decode(args, (uint256)));
-        return "";
-    }
-
-    function _deposit(uint256 id, address user, uint256 amount0Max, uint256 amount1Max)
-        internal
-        returns (bytes memory)
-    {
-        Strategy storage s = _strategies[id];
-        _poke(id);
-        uint256 supply = totalSupply(id);
-        (uint160 sqrtP, int24 tick,,) = poolManager.getSlot0(s.key.toId());
-
-        uint256 shares;
-        uint128 dL;
-        uint256 idlePart0;
-        uint256 idlePart1;
-        if (supply == 0) {
-            dL = LiquidityAmounts.getLiquidityForAmounts(
-                sqrtP,
-                TickMath.getSqrtPriceAtTick(s.tickLower),
-                TickMath.getSqrtPriceAtTick(s.tickUpper),
-                _sub1(amount0Max),
-                _sub1(amount1Max)
-            );
-            if (dL <= MIN_SHARES) revert ZeroShares();
-            shares = dL - MIN_SHARES;
-            _mint(DEAD, id, MIN_SHARES);
-        } else {
-            (uint256 t0, uint256 t1) = _totals(s, sqrtP, tick, true);
-            shares = type(uint256).max;
-            // 1 ppm haircut on the budget absorbs liquidity rounding, so the cost never exceeds amountMax
-            if (t0 > 0) shares = FullMath.mulDiv(amount0Max, supply * 999_999, t0 * 1_000_000);
-            if (t1 > 0) shares = _min(shares, FullMath.mulDiv(amount1Max, supply * 999_999, t1 * 1_000_000));
-            if (shares == 0 || shares == type(uint256).max) revert ZeroShares();
-            // round everything the depositor pays up, in favour of existing holders
-            dL = uint128(FullMath.mulDivRoundingUp(s.liquidity, shares, supply));
-            idlePart0 = FullMath.mulDivRoundingUp(s.idle0, shares, supply);
-            idlePart1 = FullMath.mulDivRoundingUp(s.idle1, shares, supply);
-        }
-
-        int256 owe0;
-        int256 owe1;
-        if (dL > 0) {
-            BalanceDelta d = _modify(id, s, int256(uint256(dL)));
-            owe0 = -int256(d.amount0());
-            owe1 = -int256(d.amount1());
-            s.liquidity += dL;
-        }
-        uint256 pay0 = uint256(owe0) + idlePart0;
-        uint256 pay1 = uint256(owe1) + idlePart1;
-        if (pay0 > amount0Max || pay1 > amount1Max) revert Slippage();
-
-        // idle slice: mint claims to the hook, paid for by the depositor
-        if (idlePart0 > 0) {
-            poolManager.mint(address(this), s.key.currency0.toId(), idlePart0);
-            s.idle0 += uint128(idlePart0);
-        }
-        if (idlePart1 > 0) {
-            poolManager.mint(address(this), s.key.currency1.toId(), idlePart1);
-            s.idle1 += uint128(idlePart1);
-        }
-        _mint(user, id, shares);
-        s.key.currency0.settle(poolManager, user, pay0, false);
-        s.key.currency1.settle(poolManager, user, pay1, false);
-        return abi.encode(shares, pay0, pay1);
-    }
-
-    function _withdraw(uint256 id, address user, uint256 shares, address to) internal returns (bytes memory) {
-        Strategy storage s = _strategies[id];
-        _poke(id);
-        uint256 supply = totalSupply(id);
-        uint128 dL = uint128(FullMath.mulDiv(s.liquidity, shares, supply));
-        uint256 part0 = FullMath.mulDiv(s.idle0, shares, supply);
-        uint256 part1 = FullMath.mulDiv(s.idle1, shares, supply);
-        _burn(user, id, shares);
-
-        uint256 out0 = part0;
-        uint256 out1 = part1;
-        if (dL > 0) {
-            BalanceDelta d = _modify(id, s, -int256(uint256(dL)));
-            s.liquidity -= dL;
-            out0 += uint128(d.amount0());
-            out1 += uint128(d.amount1());
-        }
-        if (part0 > 0) {
-            s.idle0 -= uint128(part0);
-            poolManager.burn(address(this), s.key.currency0.toId(), part0);
-        }
-        if (part1 > 0) {
-            s.idle1 -= uint128(part1);
-            poolManager.burn(address(this), s.key.currency1.toId(), part1);
-        }
-        s.key.currency0.take(poolManager, to, out0, false);
-        s.key.currency1.take(poolManager, to, out1, false);
-        return abi.encode(out0, out1);
-    }
-
-    function _migrate(address user, uint256 fromId, uint256 toId, uint256 shares, uint256 minSharesOut)
-        internal
-        returns (uint256 sharesOut)
-    {
-        _exists(fromId);
-        _exists(toId);
-        if (fromId == toId) revert PairMismatch();
-        if (shares == 0) revert ZeroShares();
-        sharesOut =
-            abi.decode(poolManager.unlock(abi.encode(Op.Migrate, abi.encode(fromId, toId, user, shares))), (uint256));
-        if (sharesOut < minSharesOut) revert Slippage();
-        emit Migrate(user, fromId, toId, shares, sharesOut);
-    }
-
-    function _migrateLocked(uint256 fromId, uint256 toId, address user, uint256 shares)
-        internal
-        returns (uint256 sharesOut)
-    {
-        Strategy storage a = _strategies[fromId];
-        Strategy storage b = _strategies[toId];
-        if (
-            Currency.unwrap(a.key.currency0) != Currency.unwrap(b.key.currency0)
-                || Currency.unwrap(a.key.currency1) != Currency.unwrap(b.key.currency1)
-        ) revert PairMismatch();
-        _checkGuard(a.key.toId());
-        (uint160 sqrtP, int24 tick) = _checkGuard(b.key.toId());
-        _poke(fromId);
-        _poke(toId);
-
-        // 1. pull a pro-rata slice out of `from` (liquidity + idle); nothing is taken from the PoolManager
-        uint256 bundle0;
-        uint256 bundle1;
-        int256 net0;
-        int256 net1;
-        {
-            uint256 supplyA = totalSupply(fromId);
-            uint128 dL = uint128(FullMath.mulDiv(a.liquidity, shares, supplyA));
-            uint256 part0 = FullMath.mulDiv(a.idle0, shares, supplyA);
-            uint256 part1 = FullMath.mulDiv(a.idle1, shares, supplyA);
-            _burn(user, fromId, shares);
-            a.idle0 -= uint128(part0);
-            a.idle1 -= uint128(part1);
-            if (dL > 0) {
-                BalanceDelta d = _modify(fromId, a, -int256(uint256(dL)));
-                a.liquidity -= dL;
-                net0 = d.amount0();
-                net1 = d.amount1();
-            }
-            bundle0 = uint256(net0) + part0;
-            bundle1 = uint256(net1) + part1;
-        }
-
-        // 2. price the bundle against `to` (before it changes), rounding against the newcomer
-        uint256 supplyB = totalSupply(toId);
-        if (supplyB > 0) {
-            (uint256 t0, uint256 t1) = _totals(b, sqrtP, tick, true);
-            uint256 valueB = _value1(t0, t1, sqrtP);
-            uint256 valueIn = _value1(bundle0, bundle1, sqrtP);
-            sharesOut = valueB == 0 ? 0 : FullMath.mulDiv(valueIn, supplyB, valueB);
-        }
-
-        // 3. add as much liquidity as the bundle allows; the rest becomes `to`'s idle balance
-        uint128 addL = LiquidityAmounts.getLiquidityForAmounts(
-            sqrtP,
-            TickMath.getSqrtPriceAtTick(b.tickLower),
-            TickMath.getSqrtPriceAtTick(b.tickUpper),
-            _sub1(bundle0),
-            _sub1(bundle1)
-        );
-        uint256 cost0;
-        uint256 cost1;
-        if (addL > 0) {
-            BalanceDelta d = _modify(toId, b, int256(uint256(addL)));
-            b.liquidity += addL;
-            cost0 = uint128(-d.amount0());
-            cost1 = uint128(-d.amount1());
-        }
-        // cost <= bundle thanks to the _sub1 margin, so this never underflows
-        b.idle0 += uint128(bundle0 - cost0);
-        b.idle1 += uint128(bundle1 - cost1);
-        // net = removed - added; idle moved between strategies is pure bookkeeping on the same claims
-        _settleClaims(b.key.currency0, net0 - int256(cost0));
-        _settleClaims(b.key.currency1, net1 - int256(cost1));
-
-        if (supplyB == 0) {
-            if (addL <= MIN_SHARES) revert ZeroShares();
-            sharesOut = addL - MIN_SHARES;
-            _mint(DEAD, toId, MIN_SHARES);
-        }
-        if (sharesOut == 0) revert ZeroShares();
-        _mint(user, toId, sharesOut);
-    }
-
-    function _rebalance(uint256 id, int24 lower, int24 upper, bool signal) internal {
-        Strategy storage s = _strategies[id];
-        _checkGuard(s.key.toId());
-        poolManager.unlock(abi.encode(Op.Rebalance, abi.encode(id, lower, upper)));
-        emit Rebalance(id, lower, upper, s.liquidity, signal);
-    }
-
-    function _rebalanceLocked(uint256 id, int24 lower, int24 upper) internal {
-        Strategy storage s = _strategies[id];
-        if (lower >= upper) revert BadRange();
-        _poke(id);
-        _track(s, _oracles[s.key.toId()].lastTick);
-
-        int256 net0;
-        int256 net1;
-        if (s.liquidity > 0) {
-            BalanceDelta d = _modify(id, s, -int256(uint256(s.liquidity)));
-            s.liquidity = 0;
-            net0 = d.amount0();
-            net1 = d.amount1();
-        }
-        uint256 total0 = uint256(net0) + s.idle0;
-        uint256 total1 = uint256(net1) + s.idle1;
-        s.tickLower = lower;
-        s.tickUpper = upper;
-
-        // swap the surplus token through the pool so the new range can use (almost) everything.
-        // Safe to do on-chain: the guard has just checked spot ~= TWAP, and the price limit caps impact.
-        (uint160 sqrtP, int24 tick,,) = poolManager.getSlot0(s.key.toId());
-        // two passes: the first swap's own price impact shifts the target ratio; the second trims the overshoot
-        for (uint256 pass; pass < 2; ++pass) {
-            (uint256 r0, uint256 r1) = _amountsFor(lower, upper, 1e18, sqrtP, tick, false);
-            uint256 want0 = FullMath.mulDiv(_value1(total0, total1, sqrtP), r0, _value1(r0, r1, sqrtP));
-            bool zeroForOne = total0 > want0;
-            uint256 amountIn = zeroForOne
-                ? total0 - want0
-                : total1 - _min(total1, FullMath.mulDiv(_value1(total0, total1, sqrtP), r1, _value1(r0, r1, sqrtP)));
-            if (amountIn > 0) {
-                int24 limitTick = zeroForOne ? tick - guard.maxDeviation : tick + guard.maxDeviation;
-                BalanceDelta sd = poolManager.swap(
-                    s.key,
-                    SwapParams({
-                        zeroForOne: zeroForOne,
-                        amountSpecified: -int256(amountIn),
-                        sqrtPriceLimitX96: TickMath.getSqrtPriceAtTick(limitTick)
-                    }),
-                    ""
-                );
-                net0 += sd.amount0();
-                net1 += sd.amount1();
-                total0 = uint256(int256(total0) + sd.amount0());
-                total1 = uint256(int256(total1) + sd.amount1());
-                _onSwap(s.key.toId());
-                (sqrtP, tick,,) = poolManager.getSlot0(s.key.toId());
-            }
-        }
-
-        uint128 newL = LiquidityAmounts.getLiquidityForAmounts(
-            sqrtP, TickMath.getSqrtPriceAtTick(lower), TickMath.getSqrtPriceAtTick(upper), _sub1(total0), _sub1(total1)
-        );
-        uint256 cost0;
-        uint256 cost1;
-        if (newL > 0) {
-            BalanceDelta d = _modify(id, s, int256(uint256(newL)));
-            s.liquidity = newL;
-            cost0 = uint128(-d.amount0());
-            cost1 = uint128(-d.amount1());
-        }
-        // dust the range could not use (swap fee, price impact, rounding) stays idle
-        s.idle0 = uint128(total0 - cost0);
-        s.idle1 = uint128(total1 - cost1);
-        _settleClaims(s.key.currency0, net0 - int256(cost0));
-        _settleClaims(s.key.currency1, net1 - int256(cost1));
-    }
-
-    // ================================================================ internals
-
-    /// @dev Every strategy owns one position in its pool, keyed by salt = strategy id.
-    function _modify(uint256 id, Strategy storage s, int256 liquidityDelta) internal returns (BalanceDelta delta) {
-        (delta,) = poolManager.modifyLiquidity(
-            s.key,
-            ModifyLiquidityParams({
-                tickLower: s.tickLower, tickUpper: s.tickUpper, liquidityDelta: liquidityDelta, salt: _salt(id)
-            }),
-            ""
-        );
-    }
-
-    /// @dev Collect accrued fees into idle claims and credit them to every share.
-    function _poke(uint256 id) internal {
-        Strategy storage s = _strategies[id];
-        if (s.liquidity == 0) return;
-        BalanceDelta fees = _modify(id, s, 0);
-        uint256 f0 = uint128(fees.amount0());
-        uint256 f1 = uint128(fees.amount1());
-        uint256 supply = totalSupply(id);
-        if (f0 > 0) {
-            poolManager.mint(address(this), s.key.currency0.toId(), f0);
-            s.idle0 += uint128(f0);
-            s.acc0 += FullMath.mulDiv(f0, 1e18, supply);
-        }
-        if (f1 > 0) {
-            poolManager.mint(address(this), s.key.currency1.toId(), f1);
-            s.idle1 += uint128(f1);
-            s.acc1 += FullMath.mulDiv(f1, 1e18, supply);
-        }
-    }
-
-    /// @dev Turn a leftover net delta into hook-held claims (positive) or pay a shortfall from claims (negative).
-    function _settleClaims(Currency c, int256 net) internal {
-        if (net > 0) poolManager.mint(address(this), c.toId(), uint256(net));
-        else if (net < 0) poolManager.burn(address(this), c.toId(), uint256(-net));
-    }
-
-    function _checkGuard(PoolId poolId) internal view returns (uint160 sqrtP, int24 tick) {
-        (sqrtP, tick,,) = poolManager.getSlot0(poolId);
-        int24 twap = _oracles[poolId].twapTick(guard.twapWindow);
-        int24 diff = tick > twap ? tick - twap : twap - tick;
-        if (diff > guard.maxDeviation) revert PriceGuard(tick, twap);
-    }
-
-    function _policyRange(Strategy storage s) internal view returns (int24, int24) {
-        TickOracle.State storage o = _oracles[s.key.toId()];
-        (, int24 tick,,) = poolManager.getSlot0(s.key.toId());
-        RangeContext memory ctx = RangeContext({
-            twapTick: o.twapTick(guard.twapWindow),
-            spotTick: tick,
-            volTicks: o.volTicks(),
-            tickSpacing: s.key.tickSpacing
-        });
-        return s.policy.computeRange(ctx, s.params);
-    }
-
-    function _track(Strategy storage s, int24 tick) internal {
+    /// @notice Register a strategy's range, or move it after a rebalance. In-range time earned under the old
+    /// range is settled first.
+    function track(uint256 id, PoolId poolId, int24 tickLower, int24 tickUpper) external {
+        if (msg.sender != vault) revert NotVault();
+        Tracker storage k = _trackers[id];
         uint32 t = uint32(block.timestamp);
-        uint32 dt = t - s.lastTrackTs;
-        if (dt == 0) return;
-        s.trackedSecs += dt;
-        if (s.liquidity > 0 && tick >= s.tickLower && tick < s.tickUpper) s.inRangeSecs += dt;
-        s.lastTrackTs = t;
-    }
-
-    function _totals(Strategy storage s, uint160 sqrtP, int24 tick, bool roundUp)
-        internal
-        view
-        returns (uint256 t0, uint256 t1)
-    {
-        (t0, t1) = _amountsFor(s.tickLower, s.tickUpper, s.liquidity, sqrtP, tick, roundUp);
-        t0 += s.idle0;
-        t1 += s.idle1;
-    }
-
-    function _amountsFor(int24 lower, int24 upper, uint128 liq, uint160 sqrtP, int24 tick, bool roundUp)
-        internal
-        pure
-        returns (uint256 a0, uint256 a1)
-    {
-        if (liq == 0) return (0, 0);
-        uint160 sa = TickMath.getSqrtPriceAtTick(lower);
-        uint160 sb = TickMath.getSqrtPriceAtTick(upper);
-        if (tick < lower) {
-            a0 = SqrtPriceMath.getAmount0Delta(sa, sb, liq, roundUp);
-        } else if (tick < upper) {
-            a0 = SqrtPriceMath.getAmount0Delta(sqrtP, sb, liq, roundUp);
-            a1 = SqrtPriceMath.getAmount1Delta(sa, sqrtP, liq, roundUp);
-        } else {
-            a1 = SqrtPriceMath.getAmount1Delta(sa, sb, liq, roundUp);
+        int24 last = _oracles[poolId].lastTick;
+        if (k.createdTs == 0) {
+            uint256[] storage ids = _poolStrategies[poolId];
+            if (ids.length >= MAX_STRATEGIES_PER_POOL) revert TooManyStrategies();
+            ids.push(id);
+            k.createdTs = t;
+        } else if (last >= k.tickLower && last < k.tickUpper) {
+            k.inRangeSecs += t - k.sinceTs;
         }
-    }
-
-    /// @dev Value of (a0, a1) in token1 at sqrtP.
-    function _value1(uint256 a0, uint256 a1, uint160 sqrtP) internal pure returns (uint256) {
-        return FullMath.mulDiv(a0, FullMath.mulDiv(sqrtP, sqrtP, 1 << 64), 1 << 128) + a1;
-    }
-
-    function _exists(uint256 id) internal view {
-        if (id == 0 || id > strategyCount) revert UnknownStrategy();
-    }
-
-    function _salt(uint256 id) internal pure returns (bytes32) {
-        return bytes32(id);
-    }
-
-    function _sub1(uint256 x) internal pure returns (uint256) {
-        return x > 0 ? x - 1 : 0;
-    }
-
-    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
-        return a < b ? a : b;
+        k.tickLower = tickLower;
+        k.tickUpper = tickUpper;
+        k.sinceTs = t;
     }
 
     // ================================================================ views
 
-    /// @dev Reverts for unknown ids, so the autopilot inherits the check.
-    function getStrategy(uint256 id) external view exists(id) returns (Strategy memory) {
-        return _strategies[id];
-    }
-
-    /// @notice Oracle state the autopilot needs: tick prevailing since the last swap, volatility, TWAP.
-    function oracle(PoolId poolId) external view returns (int24 lastTick, uint32 vol, int24 twap) {
+    /// @notice Oracle state: the tick prevailing since the last swap, volatility, and the TWAP over `window`.
+    function observe(PoolId poolId, uint32 window) external view returns (int24 lastTick, uint32 vol, int24 twap) {
         TickOracle.State storage o = _oracles[poolId];
-        return (o.lastTick, o.volTicks(), o.twapTick(guard.twapWindow));
+        return (o.lastTick, o.volTicks(), o.twapTick(window));
     }
 
-    function allStrategies() external view returns (uint256[] memory) {
-        return _allIds;
+    /// @notice Seconds the pool price has spent inside the strategy's range, and seconds since it was listed.
+    function timeInRange(uint256 id, PoolId poolId) external view returns (uint32 inRangeSecs, uint32 trackedSecs) {
+        Tracker storage k = _trackers[id];
+        if (k.createdTs == 0) return (0, 0);
+        uint32 t = uint32(block.timestamp);
+        int24 last = _oracles[poolId].lastTick;
+        inRangeSecs = k.inRangeSecs;
+        if (last >= k.tickLower && last < k.tickUpper) inRangeSecs += t - k.sinceTs;
+        trackedSecs = t - k.createdTs;
+    }
+
+    /// @notice The volume map: token1 traded in each of `count` consecutive price bands starting at `firstBand`,
+    /// over the current and the previous day. Band b covers ticks [b * tickSpacing, (b + 1) * tickSpacing).
+    function volumeMap(PoolId poolId, int24 firstBand, uint256 count) external view returns (uint256[] memory out) {
+        out = new uint256[](count);
+        uint32 epoch = uint32(block.timestamp) / VOLUME_EPOCH;
+        mapping(uint256 => uint256) storage v = _volume[poolId];
+        for (uint256 i; i < count; ++i) {
+            int24 band = firstBand + int24(int256(i));
+            out[i] = v[_volumeKey(epoch, band)] + (epoch == 0 ? 0 : v[_volumeKey(epoch - 1, band)]);
+        }
+    }
+
+    /// @notice The price band a tick falls in.
+    function bandOf(int24 tick, int24 tickSpacing) external pure returns (int24) {
+        return _band(tick, tickSpacing);
+    }
+
+    function _band(int24 tick, int24 spacing) internal pure returns (int24 band) {
+        band = tick / spacing;
+        if (tick < 0 && tick % spacing != 0) --band; // floor, not truncate
+    }
+
+    function _volumeKey(uint32 epoch, int24 band) internal pure returns (uint256) {
+        return (uint256(epoch) << 24) | uint24(band);
+    }
+
+    function tracker(uint256 id) external view returns (Tracker memory) {
+        return _trackers[id];
+    }
+
+    function poolStrategies(PoolId poolId) external view returns (uint256[] memory) {
+        return _poolStrategies[poolId];
     }
 }

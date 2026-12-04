@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 /// @title TickOracle
 /// @notice Per-pool TWAP + volatility, written by the hook after every swap.
+/// Volatility is an EWMA of the absolute tick move between consecutive snapshots (at least `minInterval` apart).
 /// A live accumulator tracks the tick cumulative exactly; a ring buffer snapshots it at most every `minInterval`
 /// seconds so a TWAP over the last ~cardinality * minInterval seconds can be read.
 library TickOracle {
@@ -20,8 +21,9 @@ library TickOracle {
         uint32 lastTs; // live accumulator
         int56 lastCum;
         int24 lastTick; // tick prevailing since lastTs
-        uint32 volX16; // EWMA(|tick move per swap|) * 16
+        uint32 volX16; // EWMA(|tick move between snapshots|) * 16
         bool initialized;
+        int24 obsTick; // tick at the newest snapshot
     }
 
     function initialize(State storage s, int24 tick) internal {
@@ -32,6 +34,7 @@ library TickOracle {
         s.lastTs = t;
         s.lastCum = 0;
         s.lastTick = tick;
+        s.obsTick = tick;
         s.initialized = true;
     }
 
@@ -41,14 +44,19 @@ library TickOracle {
         int24 prev = s.lastTick;
         int56 cum = s.lastCum + int56(prev) * int56(uint56(t - s.lastTs));
 
-        uint256 move = tick > prev ? uint256(int256(tick) - prev) : uint256(int256(prev) - tick);
-        s.volX16 = uint32((uint256(s.volX16) * 7 + move * 16) / 8);
-
         s.lastCum = cum;
         s.lastTs = t;
         s.lastTick = tick;
 
         if (t - s.obs[s.index].timestamp >= minInterval) {
+            // Volatility is sampled here, once per snapshot, as the move since the previous snapshot. Sampling
+            // per swap would let a burst of dust swaps (each a zero move) wash the estimate away for free.
+            int24 from = s.obsTick;
+            uint256 move = tick > from ? uint256(int256(tick) - from) : uint256(int256(from) - tick);
+            uint256 v = (uint256(s.volX16) * 7 + move * 16) / 8;
+            s.volX16 = v > type(uint32).max ? type(uint32).max : uint32(v);
+            s.obsTick = tick;
+
             uint16 next = (s.index + 1) % CARDINALITY;
             s.obs[next] = Observation(t, cum);
             s.index = next;
