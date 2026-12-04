@@ -13,7 +13,7 @@ export const NODES: HubNode[] = [
   { id: "ai-pilot", label: "AI Pilot", asset: "glass-eye", strategy: "ai-pilot" },
   { id: "wide", label: "Wide", asset: "glass-disc", strategy: "wide" },
   { id: "tight", label: "Tight", asset: "glass-panels", strategy: "tight" },
-  { id: "v3", label: "Your v3 LP", glyph: "v3" },
+  { id: "v3", label: "Your v3 LP", glyph: "v3", vision: true },
   { id: "curator", label: "Curators", asset: "glass-pyramid" },
   { id: "hl", label: "Hyperliquid", glyph: "HL", vision: true },
   { id: "aave", label: "Aave", glyph: "Aa", vision: true },
@@ -102,7 +102,7 @@ export function Scout() {
           })}
         </div>
         <p className="mt-4 text-center text-[11px] leading-relaxed text-fg/35">
-          Hyperliquid and Aave are shown for comparison only. Cross-protocol moves are on the roadmap.
+          Dimmed sources are not live: Uniswap v3 import, Hyperliquid and Aave are on the roadmap.
         </p>
       </section>
     </Screen>

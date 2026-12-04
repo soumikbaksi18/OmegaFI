@@ -7,7 +7,6 @@ import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
 import { cn, num, pct, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import { MIN_MIGRATE_SLIPPAGE_BPS } from "@/lib/live/write";
 import type { StrategyId } from "@/lib/types";
 
 const STEPS = ["Simulate migrate (eth_call)", "Sign one transaction", "unlock() → remove · add · settle net", "Mint shares in the new strategy"];
@@ -38,8 +37,8 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
   const src = from ? s.strategy(from) : undefined;
   const dst = s.strategy(to);
   const moved = (pos?.valueUsd ?? 0) * fraction;
-  // live migrations compare value across two pools, so the store never quotes tighter than 1.5%
-  const slipBps = live ? Math.max(s.autoFollow.maxSlippageBps, MIN_MIGRATE_SLIPPAGE_BPS) : s.autoFollow.maxSlippageBps;
+  // live: the minimum is this tolerance below the hook's own quote (CuratorAutopilot.quoteMigrate)
+  const slipBps = s.autoFollow.maxSlippageBps;
   const sharesOut = (live ? moved : moved * (1 - 0.0004)) / dst.sharePrice;
   // live: the hook refuses to move liquidity while either pool's spot is too far from its TWAP
   const guards = s.guard && src ? [s.guard[src.pool.id], s.guard[dst.pool.id]] : null;

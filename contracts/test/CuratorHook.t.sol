@@ -70,6 +70,7 @@ contract CuratorHookTest is BaseTest {
     address agent;
 
     bytes32 constant ERC20_TRANSFER = keccak256("Transfer(address,address,uint256)");
+    uint32 constant ALL = type(uint32).max; // auto-follow: every strategy is an acceptable destination
 
     function setUp() public {
         deployArtifactsAndLabel();
@@ -81,12 +82,15 @@ contract CuratorHookTest is BaseTest {
         );
         deployCodeTo("CuratorHook.sol:CuratorHook", abi.encode(poolManager, address(this)), flags);
         hook = CuratorHook(flags);
-        autopilot = new CuratorAutopilot(hook, 1 hours);
+        autopilot = new CuratorAutopilot(hook, 1 hours, 2 days);
         hook.setAutopilot(address(autopilot));
 
         staticPolicy = new StaticWidthPolicy();
         fullRange = new FullRangePolicy();
         volPolicy = new VolatilityPolicy();
+        autopilot.setPolicyAllowed(staticPolicy, true);
+        autopilot.setPolicyAllowed(fullRange, true);
+        autopilot.setPolicyAllowed(volPolicy, true);
 
         keyA = PoolKey(currency0, currency1, 3000, 60, IHooks(hook));
         keyB = PoolKey(currency0, currency1, 500, 10, IHooks(hook));
@@ -132,13 +136,19 @@ contract CuratorHookTest is BaseTest {
         });
     }
 
+    /// Move the clock forward. Always use this instead of `vm.warp(block.timestamp + dt)`: under via_ir
+    /// `block.timestamp` is read once per function, so repeated warps written that way land on the same instant.
+    function _skip(uint256 dt) internal {
+        vm.warp(vm.getBlockTimestamp() + dt);
+    }
+
     /// Back-and-forth volume that keeps the price roughly where it is.
     function _churn(PoolKey memory key, uint256 rounds, uint256 amountIn) internal {
         for (uint256 i; i < rounds; ++i) {
             _swap(key, true, amountIn);
-            vm.warp(block.timestamp + 5 minutes);
+            _skip(5 minutes);
             _swap(key, false, amountIn);
-            vm.warp(block.timestamp + 5 minutes);
+            _skip(5 minutes);
         }
     }
 
@@ -330,13 +340,13 @@ contract CuratorHookTest is BaseTest {
 
     function test_twapLagsSpotAfterShock() public {
         _deposit(alice, wide, 100 ether);
-        vm.warp(block.timestamp + 1 hours);
+        _skip(1 hours);
         _swap(keyA, true, 30 ether);
         int24 spot = _tick(keyA);
         (,, int24 twap) = hook.oracle(keyA.toId());
         assertLt(spot, -500);
         assertEq(twap, 0, "same-block move must not move the TWAP");
-        vm.warp(block.timestamp + 31 minutes);
+        _skip(31 minutes);
         (,, twap) = hook.oracle(keyA.toId());
         assertApproxEqAbs(twap, spot, 1);
     }
@@ -346,7 +356,7 @@ contract CuratorHookTest is BaseTest {
     function test_rebalanceGuardedThenRecentres() public {
         _deposit(alice, tight, 100 ether);
         _deposit(bob, wide, 1000 ether);
-        vm.warp(block.timestamp + 1 hours);
+        _skip(1 hours);
         _swap(keyA, true, 250 ether); // shove price out of the tight range
         int24 spot = _tick(keyA);
         assertLt(spot, hook.getStrategy(tight).tickLower);
@@ -356,7 +366,7 @@ contract CuratorHookTest is BaseTest {
         vm.expectRevert();
         hook.rebalance(tight);
 
-        vm.warp(block.timestamp + 31 minutes);
+        _skip(31 minutes);
         vm.prank(bob); // anyone, since the strategy is out of range
         hook.rebalance(tight);
         CuratorHook.Strategy memory s = hook.getStrategy(tight);
@@ -377,9 +387,9 @@ contract CuratorHookTest is BaseTest {
     function test_rebalanceKeepsValue() public {
         _deposit(alice, tight, 10 ether); // small next to the pool, like a real strategy
         _deposit(bob, wide, 1000 ether);
-        vm.warp(block.timestamp + 1 hours);
+        _skip(1 hours);
         _swap(keyA, true, 250 ether);
-        vm.warp(block.timestamp + 31 minutes);
+        _skip(31 minutes);
         hook.poke(tight);
         uint256 before = autopilot.scorecard(tight).tvl1;
         hook.rebalance(tight);
@@ -396,9 +406,9 @@ contract CuratorHookTest is BaseTest {
     }
 
     function test_aiSignalAppliedWithinConstraints() public {
+        autopilot.setSigner(tight, agent); // before the first deposit, so it takes effect at once
         _deposit(alice, tight, 100 ether);
-        autopilot.setSigner(tight, agent);
-        uint64 deadline = uint64(block.timestamp + 10 minutes);
+        uint64 deadline = uint64(vm.getBlockTimestamp() + 10 minutes);
         bytes memory sig = _sign(tight, -300, 360, deadline);
 
         vm.prank(bob); // any relayer
@@ -412,9 +422,9 @@ contract CuratorHookTest is BaseTest {
     }
 
     function test_aiSignalCannotEscapeTheGuard() public {
-        _deposit(alice, tight, 100 ether);
         autopilot.setSigner(tight, agent);
-        uint64 deadline = uint64(block.timestamp + 10 minutes);
+        _deposit(alice, tight, 100 ether);
+        uint64 deadline = uint64(vm.getBlockTimestamp() + 10 minutes);
 
         // a range that doesn't contain the TWAP is rejected by the hook even with a valid signature
         bytes memory sig = _sign(tight, 600, 1200, deadline);
@@ -459,7 +469,7 @@ contract CuratorHookTest is BaseTest {
         autopilot.follow(alice, wide);
 
         vm.prank(alice);
-        autopilot.setAutoFollow(true, 100); // move me if it's >= 1% APR better
+        autopilot.setAutoFollow(true, 100, 50, 1 days, ALL); // >= 1% APR better, <= 0.5% slippage, once a day
         hook.poke(wide);
         hook.poke(tight);
         uint256 valueBefore = _valueOf(alice, wide);
@@ -480,7 +490,7 @@ contract CuratorHookTest is BaseTest {
         _deposit(bob, wide, 100 ether);
         _churn(keyA, 12, 3 ether);
         vm.prank(alice);
-        autopilot.setAutoFollow(true, 0);
+        autopilot.setAutoFollow(true, 0, 50, 1 days, ALL);
         vm.expectRevert(CuratorAutopilot.NoBetterStrategy.selector);
         autopilot.follow(alice, tight);
     }
@@ -488,18 +498,18 @@ contract CuratorHookTest is BaseTest {
     function test_checkpointRateLimited() public {
         vm.expectRevert(CuratorAutopilot.TooSoon.selector);
         autopilot.checkpoint(wide);
-        vm.warp(block.timestamp + 1 hours);
+        _skip(1 hours);
         autopilot.checkpoint(wide);
-        assertEq(autopilot.getCheckpoint(wide, 1).ts, block.timestamp);
+        assertEq(autopilot.getCheckpoint(wide, 1).ts, vm.getBlockTimestamp());
     }
 
     function test_rebalanceSwapsToRatio() public {
         _deposit(alice, tight, 10 ether); // small next to the pool, like a real strategy
         _deposit(bob, wide, 1000 ether);
-        vm.warp(block.timestamp + 1 hours);
+        _skip(1 hours);
         _swap(keyA, true, 250 ether); // tight is now all token0
         assertEq(autopilot.scorecard(tight).amount1, 0);
-        vm.warp(block.timestamp + 31 minutes);
+        _skip(31 minutes);
         hook.rebalance(tight);
         CuratorHook.Strategy memory s = hook.getStrategy(tight);
         Scorecard memory c = autopilot.scorecard(tight);
@@ -526,7 +536,7 @@ contract CuratorHookTest is BaseTest {
         vm.expectRevert(CuratorAutopilot.NotCurator.selector);
         autopilot.proposeUpgrade(tight, fullRange, "");
 
-        vm.warp(block.timestamp + 2 days);
+        _skip(2 days);
         vm.prank(bob); // anyone may execute once matured
         autopilot.executeUpgrade(tight);
         assertEq(address(hook.getStrategy(tight).policy), address(volPolicy));
@@ -562,7 +572,7 @@ contract CuratorHookTest is BaseTest {
                 type(uint256).max,
                 type(uint256).max,
                 address(this),
-                block.timestamp,
+                vm.getBlockTimestamp(),
                 ""
             );
         }

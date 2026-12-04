@@ -37,7 +37,8 @@ export interface PendingUpgrade {
 }
 
 export interface AiInfo {
-  confidence: number; // 0-1
+  /** 0-1. Absent in live mode: the agent's confidence is not stored on-chain. */
+  confidence?: number;
   rationale: string;
   lastSignal: string;
 }

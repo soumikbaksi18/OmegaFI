@@ -13,26 +13,31 @@ export const curatorAutopilotAbi = [
         "name": "_checkpointInterval",
         "type": "uint32",
         "internalType": "uint32"
+      },
+      {
+        "name": "_upgradeDelay",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "stateMutability": "nonpayable"
   },
   {
     "type": "function",
-    "name": "FOLLOW_COOLDOWN",
+    "name": "MAX_FOLLOW_SLIPPAGE_BPS",
     "inputs": [],
     "outputs": [
       {
         "name": "",
-        "type": "uint32",
-        "internalType": "uint32"
+        "type": "uint16",
+        "internalType": "uint16"
       }
     ],
     "stateMutability": "view"
   },
   {
     "type": "function",
-    "name": "UPGRADE_DELAY",
+    "name": "MIN_FOLLOW_COOLDOWN",
     "inputs": [],
     "outputs": [
       {
@@ -63,6 +68,21 @@ export const curatorAutopilotAbi = [
         "name": "minGainBps",
         "type": "uint16",
         "internalType": "uint16"
+      },
+      {
+        "name": "maxSlippageBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "cooldown",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "allowed",
+        "type": "uint32",
+        "internalType": "uint32"
       },
       {
         "name": "lastFollow",
@@ -117,6 +137,19 @@ export const curatorAutopilotAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "executeSigner",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -226,6 +259,30 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "function",
+    "name": "pendingSigner",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "eta",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "pendingUpgrade",
     "inputs": [
       {
@@ -255,6 +312,25 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "function",
+    "name": "policyAllowed",
+    "inputs": [
+      {
+        "name": "policy",
+        "type": "address",
+        "internalType": "contract IRangePolicy"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "proposeUpgrade",
     "inputs": [
       {
@@ -275,6 +351,40 @@ export const curatorAutopilotAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "quoteMigrate",
+    "inputs": [
+      {
+        "name": "fromId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "toId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "shares",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "sharesOut",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "fairShares",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -417,6 +527,39 @@ export const curatorAutopilotAbi = [
         "name": "minGainBps",
         "type": "uint16",
         "internalType": "uint16"
+      },
+      {
+        "name": "maxSlippageBps",
+        "type": "uint16",
+        "internalType": "uint16"
+      },
+      {
+        "name": "cooldown",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "allowed",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setPolicyAllowed",
+    "inputs": [
+      {
+        "name": "policy",
+        "type": "address",
+        "internalType": "contract IRangePolicy"
+      },
+      {
+        "name": "allowed",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "outputs": [],
@@ -537,6 +680,19 @@ export const curatorAutopilotAbi = [
     "stateMutability": "view"
   },
   {
+    "type": "function",
+    "name": "upgradeDelay",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
     "type": "event",
     "name": "AutoFollowSet",
     "inputs": [
@@ -557,6 +713,24 @@ export const curatorAutopilotAbi = [
         "type": "uint16",
         "indexed": false,
         "internalType": "uint16"
+      },
+      {
+        "name": "maxSlippageBps",
+        "type": "uint16",
+        "indexed": false,
+        "internalType": "uint16"
+      },
+      {
+        "name": "cooldown",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
+      },
+      {
+        "name": "allowed",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
       }
     ],
     "anonymous": false
@@ -631,6 +805,25 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "event",
+    "name": "PolicyAllowed",
+    "inputs": [
+      {
+        "name": "policy",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "allowed",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "SignalApplied",
     "inputs": [
       {
@@ -659,6 +852,31 @@ export const curatorAutopilotAbi = [
       },
       {
         "name": "nonce",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "SignerProposed",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "eta",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
@@ -750,6 +968,11 @@ export const curatorAutopilotAbi = [
   },
   {
     "type": "error",
+    "name": "BadConfig",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadSignature",
     "inputs": []
   },
@@ -803,6 +1026,16 @@ export const curatorAutopilotAbi = [
   {
     "type": "error",
     "name": "NotFollowing",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotOwner",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "PolicyNotAllowed",
     "inputs": []
   },
   {

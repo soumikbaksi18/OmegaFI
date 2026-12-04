@@ -34,6 +34,7 @@ import {DemoSwapper} from "../src/demo/DemoSwapper.sol";
 /// With --broadcast it writes deployments/<chainId>.json, which `pnpm sync:contracts` copies into packages/shared.
 ///
 /// Env (all optional): AI_SIGNER (default: deployer), CHECKPOINT_INTERVAL (default 3600),
+/// UPGRADE_DELAY (seconds a policy change or a new signer waits; default 172800 = 2 days, use e.g. 300 for a demo),
 /// ETH_PRICE_USDC (default 3412580000 = $3,412.58 with 6 decimals), CHURN_ROUNDS (default 4)
 contract DeployOmega is OmegaScript {
     struct Deployed {
@@ -60,6 +61,7 @@ contract DeployOmega is OmegaScript {
     function run() external returns (Deployed memory d) {
         d.startBlock = block.number;
         uint32 checkpointInterval = uint32(vm.envOr("CHECKPOINT_INTERVAL", uint256(1 hours)));
+        uint32 upgradeDelay = uint32(vm.envOr("UPGRADE_DELAY", uint256(2 days)));
         uint256 ethPrice = vm.envOr("ETH_PRICE_USDC", uint256(3412_580000));
         uint256 rounds = vm.envOr("CHURN_ROUNDS", uint256(4));
 
@@ -76,11 +78,15 @@ contract DeployOmega is OmegaScript {
         d.usdc = new MockERC20("Mock USD Coin", "mUSDC", 6);
 
         d.hook = _deployHook(d.poolManager, d.deployer);
-        d.autopilot = new CuratorAutopilot(d.hook, checkpointInterval);
+        d.autopilot = new CuratorAutopilot(d.hook, checkpointInterval, upgradeDelay);
         d.hook.setAutopilot(address(d.autopilot));
         d.staticPolicy = new StaticWidthPolicy();
         d.fullRange = new FullRangePolicy();
         d.volPolicy = new VolatilityPolicy();
+        // curators may only upgrade a strategy to a policy the owner has approved
+        d.autopilot.setPolicyAllowed(d.staticPolicy, true);
+        d.autopilot.setPolicyAllowed(d.fullRange, true);
+        d.autopilot.setPolicyAllowed(d.volPolicy, true);
         d.swapper = new DemoSwapper(d.poolManager);
 
         // ---- pools
@@ -99,6 +105,7 @@ contract DeployOmega is OmegaScript {
         d.adaptive =
             d.hook.createStrategy(d.keyB, d.volPolicy, abi.encode(uint32(3), int24(600), int24(4000)), d.deployer);
         d.aiPilot = d.hook.createStrategy(d.keyB, d.staticPolicy, abi.encode(int24(400)), d.deployer);
+        // must happen before the first deposit: once a strategy holds funds, a new signer waits out UPGRADE_DELAY
         d.autopilot.setSigner(d.aiPilot, d.aiSigner);
 
         // ---- seed liquidity (USD sizes roughly match the app's demo TVLs)
@@ -185,6 +192,7 @@ contract DeployOmega is OmegaScript {
         string memory strategies = vm.serializeUint(s, "aiPilot", d.aiPilot);
         string memory json = vm.serializeString(o, "strategies", strategies);
 
+        vm.createDir(DEPLOYMENTS_DIR, true); // a fresh checkout has no deployments/ folder yet
         vm.writeJson(json, _deploymentPath());
         console2.log("wrote", _deploymentPath());
     }

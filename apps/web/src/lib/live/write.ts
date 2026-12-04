@@ -15,7 +15,7 @@ import {
 } from "viem";
 import { curatorAutopilotAbi, curatorHookAbi, mockErc20Abi, type Deployment } from "@omegafi/shared";
 import type { StrategyId } from "../types";
-import type { LiveSnapshot } from "./read";
+import { allowedMask, type LiveSnapshot } from "./read";
 import { fractionE9, SHARE_UNIT } from "./math";
 
 export interface TxCtx {
@@ -28,8 +28,6 @@ export interface TxCtx {
 export type OnStep = (step: number) => void;
 
 const E9 = 1_000_000_000n;
-/** Migrate compares value across two pools whose prices can drift apart a little: never quote tighter than this. */
-export const MIN_MIGRATE_SLIPPAGE_BPS = 150;
 
 async function send(
   ctx: TxCtx,
@@ -108,14 +106,19 @@ export async function deposit(ctx: TxCtx, snap: LiveSnapshot, slug: StrategyId, 
   return { hash, shares: ev ? Number(ev.args.shares) / SHARE_UNIT : q.sharesUi };
 }
 
-/** Shares `migrate` should mint, valued at each strategy's own pool price. */
-export function quoteMigrate(snap: LiveSnapshot, from: StrategyId, to: StrategyId, sharesIn: bigint) {
-  const a = snap.raw[from];
-  const b = snap.raw[to];
-  if (a.supply === 0n || a.tvlUsd <= 0) return { sharesOut: 0n, valueUsd: 0 };
-  const valueUsd = (Number(sharesIn) / Number(a.supply)) * a.tvlUsd;
-  const sharesOut = b.supply > 0n && b.tvlUsd > 0 ? BigInt(Math.floor((valueUsd / b.tvlUsd) * Number(b.supply))) : 0n;
-  return { sharesOut, valueUsd };
+/**
+ * Shares `migrate` would mint right now, from CuratorAutopilot.quoteMigrate: the hook's own pricing (the lower of
+ * the spot-priced and TWAP-priced amounts), including fees not collected yet. 0 when the destination is empty:
+ * the first migration into a strategy seeds it like a first deposit.
+ */
+export async function quoteMigrate(ctx: Pick<TxCtx, "client" | "dep">, fromId: bigint, toId: bigint, sharesIn: bigint) {
+  const [sharesOut] = await ctx.client.readContract({
+    address: ctx.dep.autopilot,
+    abi: curatorAutopilotAbi,
+    functionName: "quoteMigrate",
+    args: [fromId, toId, sharesIn],
+  });
+  return sharesOut;
 }
 
 /**
@@ -143,8 +146,9 @@ export async function migrate(
   });
   const sharesIn = fraction >= 1 ? balance : (balance * BigInt(Math.round(fraction * 10_000))) / 10_000n;
   if (sharesIn === 0n) throw new Error("You hold no shares in this strategy");
-  const { sharesOut } = quoteMigrate(snap, from, to, sharesIn);
-  const slip = BigInt(Math.max(slippageBps, MIN_MIGRATE_SLIPPAGE_BPS));
+  // the quote is exact for the current block, so the tolerance only has to cover trades that land before ours
+  const sharesOut = await quoteMigrate(ctx, a.id, b.id, sharesIn);
+  const slip = BigInt(Math.max(0, Math.min(10_000, Math.round(slippageBps))));
   const minOut = (sharesOut * (10_000n - slip)) / 10_000n;
 
   const { hash, logs } = await send(
@@ -157,13 +161,32 @@ export async function migrate(
   return { hash, sharesOut: Number(ev?.args.sharesOut ?? sharesOut) / SHARE_UNIT };
 }
 
-export async function setAutoFollow(ctx: TxCtx, enabled: boolean, minGainBps: number) {
-  const bps = Math.max(0, Math.min(65_535, Math.round(minGainBps)));
+export interface AutoFollowRules {
+  enabled: boolean;
+  minGainBps: number;
+  maxSlippageBps: number;
+  cooldownHours: number;
+  allowed: readonly StrategyId[];
+}
+
+/** The contract's limits: at most 10% slippage, at least one hour between moves. */
+export const MAX_FOLLOW_SLIPPAGE_BPS = 1_000;
+export const MIN_FOLLOW_COOLDOWN_HOURS = 1;
+
+/** Saves all four rules in CuratorAutopilot; follow() reverts unless every one of them holds. */
+export async function setAutoFollow(ctx: TxCtx, rules: AutoFollowRules) {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
   return send(ctx, {
     address: ctx.dep.autopilot,
     abi: curatorAutopilotAbi,
     functionName: "setAutoFollow",
-    args: [enabled, bps],
+    args: [
+      rules.enabled,
+      clamp(rules.minGainBps, 0, 65_535),
+      clamp(rules.maxSlippageBps, 0, MAX_FOLLOW_SLIPPAGE_BPS),
+      clamp(rules.cooldownHours, MIN_FOLLOW_COOLDOWN_HOURS, 24 * 365) * 3600,
+      allowedMask(ctx.dep, rules.allowed),
+    ],
   });
 }
 
@@ -189,6 +212,8 @@ export function errMessage(e: unknown): string {
 
 const REVERT_TEXT: Record<string, string> = {
   PriceGuard: "Price is too far from the 30-min TWAP: the hook refuses to move liquidity right now",
+  DeadPool: "No liquidity is in range in that pool right now, so the hook does not trust its price. Try again later",
+  BadConfig: "Slippage can be at most 10% and the cooldown at least 1 hour",
   Slippage: "Price moved: fewer shares than the minimum. Try again",
   ZeroShares: "Amount too small",
   Cooldown: "Autopilot cooldown: one automatic move per day",

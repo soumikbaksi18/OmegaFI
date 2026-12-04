@@ -48,6 +48,9 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
     uint256 public constant MAX_STRATEGIES = 16; // bounds the autopilot's recommend() loop
     uint32 public constant ORACLE_MIN_INTERVAL = 60;
     int24 public constant MAX_RANGE_WIDTH = 40_000; // cap on externally proposed ranges
+    // setGuard() bounds: the owner can tighten the guard or return to these defaults, never switch it off
+    uint32 internal constant MIN_TWAP_WINDOW = 5 minutes;
+    int24 internal constant MAX_DEVIATION = 500;
 
     // ---------------------------------------------------------------- types
 
@@ -120,6 +123,8 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
     error BadRange();
     error NotAutopilot();
     error AutopilotAlreadySet();
+    error DeadPool();
+    error BadGuard();
 
     modifier exists(uint256 id) {
         _exists(id);
@@ -132,7 +137,7 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
     }
 
     constructor(IPoolManager _manager, address _owner) BaseHook(_manager) Ownable(_owner) {
-        guard = Guard({twapWindow: 30 minutes, maxDeviation: 500});
+        guard = Guard({twapWindow: 30 minutes, maxDeviation: MAX_DEVIATION});
     }
 
     // ================================================================ hook permissions & callbacks
@@ -214,7 +219,9 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
         emit StrategyCreated(id, poolId, address(policy), curator, params);
     }
 
+    /// @notice Tune the guard, within bounds: at least a 5 minute TWAP and at most 500 ticks of deviation.
     function setGuard(uint32 twapWindow, int24 maxDeviation) external onlyOwner {
+        if (twapWindow < MIN_TWAP_WINDOW || maxDeviation <= 0 || maxDeviation > MAX_DEVIATION) revert BadGuard();
         guard = Guard(twapWindow, maxDeviation);
     }
 
@@ -294,13 +301,10 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
     /// @notice Apply a range proposed off-chain (an AI signal verified by the autopilot). The hook itself checks
     /// it: aligned, within usable ticks, at most MAX_RANGE_WIDTH wide, containing the TWAP, and the TWAP guard passes.
     function rebalanceTo(uint256 id, int24 tickLower, int24 tickUpper) external nonReentrant onlyAutopilot exists(id) {
-        Strategy storage s = _strategies[id];
-        int24 spacing = s.key.tickSpacing;
-        int24 twap = _oracles[s.key.toId()].twapTick(guard.twapWindow);
+        int24 spacing = _strategies[id].key.tickSpacing;
         if (
-            tickLower >= tickUpper || tickLower % spacing != 0 || tickUpper % spacing != 0
-                || tickLower < TickMath.minUsableTick(spacing) || tickUpper > TickMath.maxUsableTick(spacing)
-                || tickUpper - tickLower > MAX_RANGE_WIDTH || twap < tickLower || twap >= tickUpper
+            tickLower % spacing != 0 || tickUpper % spacing != 0 || tickLower < TickMath.minUsableTick(spacing)
+                || tickUpper > TickMath.maxUsableTick(spacing) || tickUpper - tickLower > MAX_RANGE_WIDTH
         ) revert BadRange();
         _rebalance(id, tickLower, tickUpper, true);
     }
@@ -337,8 +341,8 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
             return abi.encode(_migrateLocked(fromId, toId, user, shares));
         }
         if (op == Op.Rebalance) {
-            (uint256 id, int24 lower, int24 upper) = abi.decode(args, (uint256, int24, int24));
-            _rebalanceLocked(id, lower, upper);
+            (uint256 id, int24 lower, int24 upper, int24 twap) = abi.decode(args, (uint256, int24, int24, int24));
+            _rebalanceLocked(id, lower, upper, twap);
             return "";
         }
         _poke(abi.decode(args, (uint256)));
@@ -464,7 +468,7 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
                 || Currency.unwrap(a.key.currency1) != Currency.unwrap(b.key.currency1)
         ) revert PairMismatch();
         _checkGuard(a.key.toId());
-        (uint160 sqrtP, int24 tick) = _checkGuard(b.key.toId());
+        (uint160 sqrtP, int24 tick, int24 twap) = _checkGuard(b.key.toId());
         _poke(fromId);
         _poke(toId);
 
@@ -491,13 +495,17 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
             bundle1 = uint256(net1) + part1;
         }
 
-        // 2. price the bundle against `to` (before it changes), rounding against the newcomer
+        // 2. price the bundle against `to` (before it changes), rounding against the newcomer. Two valuations, at
+        // spot and at the TWAP, and the lower one wins: spot can be pushed for one transaction and the TWAP lags
+        // real moves, so neither alone can be trusted to mint shares against existing holders.
         uint256 supplyB = totalSupply(toId);
         if (supplyB > 0) {
+            if (!_live(b.key.toId())) revert DeadPool();
             (uint256 t0, uint256 t1) = _totals(b, sqrtP, tick, true);
-            uint256 valueB = _value1(t0, t1, sqrtP);
-            uint256 valueIn = _value1(bundle0, bundle1, sqrtP);
-            sharesOut = valueB == 0 ? 0 : FullMath.mulDiv(valueIn, supplyB, valueB);
+            sharesOut = _min(
+                _sharesFor(bundle0, bundle1, t0, t1, sqrtP, supplyB),
+                _sharesFor(bundle0, bundle1, t0, t1, TickMath.getSqrtPriceAtTick(twap), supplyB)
+            );
         }
 
         // 3. add as much liquidity as the bundle allows; the rest becomes `to`'s idle balance
@@ -534,14 +542,18 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
 
     function _rebalance(uint256 id, int24 lower, int24 upper, bool signal) internal {
         Strategy storage s = _strategies[id];
-        _checkGuard(s.key.toId());
-        poolManager.unlock(abi.encode(Op.Rebalance, abi.encode(id, lower, upper)));
+        PoolId poolId = s.key.toId();
+        (,, int24 twap) = _checkGuard(poolId);
+        // A pool with nothing in range has no price worth trusting: its spot, and with it the TWAP, moves for free.
+        if (!_live(poolId)) revert DeadPool();
+        // Whoever chose the range (policy or signer), it has to be a real range around the TWAP.
+        if (lower >= upper || twap < lower || twap >= upper) revert BadRange();
+        poolManager.unlock(abi.encode(Op.Rebalance, abi.encode(id, lower, upper, twap)));
         emit Rebalance(id, lower, upper, s.liquidity, signal);
     }
 
-    function _rebalanceLocked(uint256 id, int24 lower, int24 upper) internal {
+    function _rebalanceLocked(uint256 id, int24 lower, int24 upper, int24 twap) internal {
         Strategy storage s = _strategies[id];
-        if (lower >= upper) revert BadRange();
         _poke(id);
         _track(s, _oracles[s.key.toId()].lastTick);
 
@@ -559,7 +571,8 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
         s.tickUpper = upper;
 
         // swap the surplus token through the pool so the new range can use (almost) everything.
-        // Safe to do on-chain: the guard has just checked spot ~= TWAP, and the price limit caps impact.
+        // The price limit sits at the edge of the guard band around the TWAP (not around wherever spot is now),
+        // so the swap can never trade further from the TWAP than the guard allows, however many passes run.
         (uint160 sqrtP, int24 tick,,) = poolManager.getSlot0(s.key.toId());
         // two passes: the first swap's own price impact shifts the target ratio; the second trims the overshoot
         for (uint256 pass; pass < 2; ++pass) {
@@ -569,24 +582,22 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
             uint256 amountIn = zeroForOne
                 ? total0 - want0
                 : total1 - _min(total1, FullMath.mulDiv(_value1(total0, total1, sqrtP), r1, _value1(r0, r1, sqrtP)));
-            if (amountIn > 0) {
-                int24 limitTick = zeroForOne ? tick - guard.maxDeviation : tick + guard.maxDeviation;
-                BalanceDelta sd = poolManager.swap(
-                    s.key,
-                    SwapParams({
-                        zeroForOne: zeroForOne,
-                        amountSpecified: -int256(amountIn),
-                        sqrtPriceLimitX96: TickMath.getSqrtPriceAtTick(limitTick)
-                    }),
-                    ""
-                );
-                net0 += sd.amount0();
-                net1 += sd.amount1();
-                total0 = uint256(int256(total0) + sd.amount0());
-                total1 = uint256(int256(total1) + sd.amount1());
-                _onSwap(s.key.toId());
-                (sqrtP, tick,,) = poolManager.getSlot0(s.key.toId());
-            }
+            uint160 limit =
+                TickMath.getSqrtPriceAtTick(zeroForOne ? twap - guard.maxDeviation : twap + guard.maxDeviation);
+            // Stop when there is nothing to swap, no room left inside the band, or nobody to trade with: a swap
+            // into an empty pool fills nothing and only drags the price to the limit.
+            if (amountIn == 0 || (zeroForOne ? sqrtP <= limit : sqrtP >= limit) || !_live(s.key.toId())) break;
+            BalanceDelta sd = poolManager.swap(
+                s.key,
+                SwapParams({zeroForOne: zeroForOne, amountSpecified: -int256(amountIn), sqrtPriceLimitX96: limit}),
+                ""
+            );
+            net0 += sd.amount0();
+            net1 += sd.amount1();
+            total0 = uint256(int256(total0) + sd.amount0());
+            total1 = uint256(int256(total1) + sd.amount1());
+            _onSwap(s.key.toId());
+            (sqrtP, tick,,) = poolManager.getSlot0(s.key.toId());
         }
 
         uint128 newL = LiquidityAmounts.getLiquidityForAmounts(
@@ -646,11 +657,26 @@ contract CuratorHook is BaseHook, IUnlockCallback, ERC6909TokenSupply, Reentranc
         else if (net < 0) poolManager.burn(address(this), c.toId(), uint256(-net));
     }
 
-    function _checkGuard(PoolId poolId) internal view returns (uint160 sqrtP, int24 tick) {
+    function _checkGuard(PoolId poolId) internal view returns (uint160 sqrtP, int24 tick, int24 twap) {
         (sqrtP, tick,,) = poolManager.getSlot0(poolId);
-        int24 twap = _oracles[poolId].twapTick(guard.twapWindow);
+        twap = _oracles[poolId].twapTick(guard.twapWindow);
         int24 diff = tick > twap ? tick - twap : twap - tick;
         if (diff > guard.maxDeviation) revert PriceGuard(tick, twap);
+    }
+
+    /// @dev True while some liquidity is in range at the pool's current price.
+    function _live(PoolId poolId) internal view returns (bool) {
+        return poolManager.getLiquidity(poolId) > 0;
+    }
+
+    /// @dev Shares for a bundle (b0, b1) joining holdings (t0, t1) that back `supply` shares, both valued at sqrtP.
+    function _sharesFor(uint256 b0, uint256 b1, uint256 t0, uint256 t1, uint160 sqrtP, uint256 supply)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 value = _value1(t0, t1, sqrtP);
+        return value == 0 ? 0 : FullMath.mulDiv(_value1(b0, b1, sqrtP), supply, value);
     }
 
     function _policyRange(Strategy storage s) internal view returns (int24, int24) {

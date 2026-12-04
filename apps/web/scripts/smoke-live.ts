@@ -43,8 +43,8 @@ async function main() {
   const m = await migrate(ctx, snap, "tight", "adaptive", 0.5, 50, log("migrate"));
   console.log("  got", m.sharesOut.toFixed(2), "shares", m.hash);
 
-  console.log("autopilot on, min gain 2%");
-  await setAutoFollow(ctx, true, 200);
+  console.log("autopilot on: min gain 2%, max slippage 0.5%, one move a day, every strategy but Tight allowed");
+  await setAutoFollow(ctx, { enabled: true, minGainBps: 200, maxSlippageBps: 50, cooldownHours: 24, allowed: ["wide", "adaptive", "ai-pilot"] });
 
   snap = await fetchLive(client, dep, account.address);
   console.log("positions:", snap.positions.map((p) => `${p.strategyId} ${p.shares.toFixed(2)} sh $${p.valueUsd.toFixed(2)}`).join(", "));

@@ -78,8 +78,26 @@ export interface LiveSnapshot {
   positions: Position[];
   /** Unfiltered: the store applies the user's minimum-improvement rule. */
   recommendations: Recommendation[];
-  autoFollow: { enabled: boolean; minGainBps: number; lastFollow: number } | null;
+  /** The user's rules as stored in CuratorAutopilot. `cooldown` is 0 until they have saved rules once. */
+  autoFollow: {
+    enabled: boolean;
+    minGainBps: number;
+    maxSlippageBps: number;
+    /** seconds */
+    cooldown: number;
+    allowed: StrategyId[];
+    lastFollow: number;
+  } | null;
   wallet: WalletState | null;
+}
+
+/** Auto-follow's allowed-destinations bitmask: bit n set = strategy id n. */
+export function allowedMask(dep: Deployment, slugs: readonly StrategyId[]): number {
+  return slugs.reduce((mask, slug) => mask | (1 << dep.strategies[STRATEGY_SLUGS[slug]]), 0) >>> 0;
+}
+
+export function allowedSlugs(dep: Deployment, mask: number): StrategyId[] {
+  return SLUGS.filter((slug) => ((mask >>> dep.strategies[STRATEGY_SLUGS[slug]]) & 1) === 1);
 }
 
 export function slugOf(dep: Deployment, id: bigint): StrategyId | undefined {
@@ -104,9 +122,10 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
   const wethIs0 = dep.currency0.toLowerCase() === dep.mWETH.toLowerCase();
   const ids = SLUGS.map((slug) => BigInt(dep.strategies[STRATEGY_SLUGS[slug]]));
 
-  const [block, guard, poolA, poolB] = await Promise.all([
+  const [block, guard, checkpointInterval, poolA, poolB] = await Promise.all([
     client.getBlock(),
     client.readContract({ ...hook, functionName: "guard" }),
+    client.readContract({ ...autopilot, functionName: "checkpointInterval" }),
     readPool(client, dep, dep.poolA.poolId, wethIs0),
     readPool(client, dep, dep.poolB.poolId, wethIs0),
   ]);
@@ -179,7 +198,8 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
         feeApr,
         timeInRange: Number(r.card.timeInRangeBps) / 100,
         volTicks: r.card.volTicks,
-        window: r.card.window > 0 ? humanWindow(r.card.window) : "new",
+        // the contract reports no APR until one checkpoint interval of history exists
+        window: r.card.window > 0 && r.card.window >= checkpointInterval ? humanWindow(r.card.window) : "new",
         block: Number(block.number),
       },
       tvlUsd,
@@ -195,13 +215,14 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
               etaTs: r.pending.eta,
             }
           : undefined,
+      // Only the signal count is on-chain. The agent's reasoning and confidence live with the backend, which
+      // is not connected yet, so nothing is shown for them here.
       ai: meta.ai
         ? {
-            confidence: r.nonce > 0n ? meta.ai.confidence : 0,
             lastSignal: r.nonce > 0n ? `${r.nonce} signal${r.nonce === 1n ? "" : "s"} applied` : "waiting for agent",
             rationale:
               r.nonce > 0n
-                ? meta.ai.rationale
+                ? `${r.nonce} signed range${r.nonce === 1n ? " has" : "s have"} been applied on-chain. The agent's reasoning is recorded off-chain by the backend, which is not connected to this app yet.`
                 : "No AI signal yet. The agent signs ranges off-chain; the hook only applies one if it is aligned, within the width cap and contains the 30-min TWAP.",
           }
         : undefined,
@@ -236,11 +257,16 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
       }),
     ).then((xs) => xs.filter((x): x is Recommendation => x !== null).sort((a, b) => b.expectedGainBps - a.expectedGainBps)),
     user
-      ? client.readContract({ ...autopilot, functionName: "autoFollow", args: [user] }).then(([enabled, minGainBps, lastFollow]) => ({
-          enabled,
-          minGainBps,
-          lastFollow: Number(lastFollow),
-        }))
+      ? client
+          .readContract({ ...autopilot, functionName: "autoFollow", args: [user] })
+          .then(([enabled, minGainBps, maxSlippageBps, cooldown, allowed, lastFollow]) => ({
+            enabled,
+            minGainBps,
+            maxSlippageBps,
+            cooldown,
+            allowed: allowedSlugs(dep, allowed),
+            lastFollow: Number(lastFollow),
+          }))
       : Promise.resolve(null),
     user ? readWallet(client, dep, user) : Promise.resolve(null),
   ]);
@@ -336,7 +362,7 @@ const activityEvents = parseAbi([
   "event Rebalance(uint256 indexed id, int24 tickLower, int24 tickUpper, uint128 liquidity, bool signal)",
   "event UpgradeProposed(uint256 indexed id, address policy, uint64 eta, bytes params)",
   "event Followed(address indexed user, uint256 indexed fromId, uint256 indexed toId, uint256 fromAprBps, uint256 toAprBps)",
-  "event AutoFollowSet(address indexed user, bool enabled, uint16 minGainBps)",
+  "event AutoFollowSet(address indexed user, bool enabled, uint16 minGainBps, uint16 maxSlippageBps, uint32 cooldown, uint32 allowed)",
 ]);
 
 /**
@@ -384,7 +410,7 @@ export async function fetchActivity(
         if (mine) items.push({ ...base, kind: "auto-follow", title: `Autopilot moved you to ${name(a.toId as bigint)}`, detail: `${(Number(a.fromAprBps) / 100).toFixed(1)}% → ${(Number(a.toAprBps) / 100).toFixed(1)}% APR` });
         break;
       case "AutoFollowSet":
-        if (mine) items.push({ ...base, kind: "auto-follow", title: a.enabled ? "Autopilot on" : "Autopilot off", detail: a.enabled ? `Moves when another strategy beats yours by ${(Number(a.minGainBps) / 100).toFixed(1)}%` : "No automatic moves" });
+        if (mine) items.push({ ...base, kind: "auto-follow", title: a.enabled ? "Autopilot on" : "Autopilot off", detail: a.enabled ? `Moves when another strategy beats yours by ${(Number(a.minGainBps) / 100).toFixed(1)}%, at most ${(Number(a.maxSlippageBps) / 100).toFixed(2)}% slippage` : "No automatic moves" });
         break;
       case "Rebalance": {
         const signal = Boolean(a.signal);

@@ -87,34 +87,49 @@ OmegaFI/
 
 ### 3.0 As built (Dec 3): where the code differs from the design below
 
-The contracts are in `contracts/src`. 32 Foundry tests pass, including a fuzz test that migrate preserves value. Where the code differs from the design in this section, the code is right.
+The contracts are in `contracts/src`. 52 Foundry tests pass: 27 for the contracts (including a fuzz test that migrate preserves value), 19 from the Dec 4 audit (`test/AuditPoC.t.sol`) and 6 from the template. Where the code differs from the design in this section, the code is right. The fixes made after the audit are listed in §3.0.2.
 
 - **Two contracts, not one.** Everything in one hook was 29 KB, over the 24 KB limit, so it is split:
-  - **`CuratorHook`** (23.6 KB) does the parts that touch money:
+  - **`CuratorHook`** (24.1 KB, 465 bytes under the limit) does the parts that touch money:
     - the vault (ERC-6909 shares)
     - the oracle
     - the time-in-range and fees-per-share counters
     - `deposit`, `withdraw`, `migrate`, `rebalance`
     - the TWAP guard
-  - **`CuratorAutopilot`** (12.9 KB) does suggestions and automation:
-    - `scorecard`, `recommend`, `targetRange`
+  - **`CuratorAutopilot`** (16.6 KB) does suggestions and automation:
+    - `scorecard`, `recommend`, `targetRange`, `quoteMigrate`
     - auto-follow (`setAutoFollow`, `follow`)
-    - AI signals (`setSigner`, `rebalanceWithSignal`)
-    - the upgrade timelock (`propose`, `cancel`, `executeUpgrade`)
+    - AI signals (`setSigner`, `executeSigner`, `rebalanceWithSignal`)
+    - the upgrade timelock (`proposeUpgrade`, `cancelUpgrade`, `executeUpgrade`) and the list of approved policies (`setPolicyAllowed`)
     - scorecard checkpoints (`checkpoint`, `checkpointAll`, which keepers call hourly)
   - The autopilot can reach the hook only through `migrateFor`, `rebalanceTo` and `setPolicy`. The hook still checks every range and the TWAP guard itself.
 - **Hook flags:** `afterInitialize`, `beforeAddLiquidity` (reverts for anyone other than the hook) and `afterSwap` (oracle and counters). There is no `beforeSwap`. The oracle accumulates the tick after each swap, the way v3 does, so a move within one block counts for zero time.
 - **AI signals** are verified in the autopilot as personal_sign over a hash with chain id, autopilot address, strategy id, nonce, range and deadline. There is no `AgentSignalPolicy`. The hook rejects any range that is not aligned to the tick spacing, is wider than 40,000 ticks, or does not contain the TWAP.
-- **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes, a price limit of ±`maxDeviation` ticks, and runs only after the TWAP guard. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
+- **Rebalance swaps to the right token ratio through the pool itself.** It uses two passes and a price limit at the edge of the guard band (TWAP ± `maxDeviation`). It runs only after the TWAP guard, and only while the pool has liquidity in range. Without the swap, an out-of-range strategy holds only one token and would put zero liquidity back to work.
 - **Libraries in use:** `TickOracle` and `RangeMath`. Policies in use: `StaticWidth`, `FullRange`, `Volatility`.
 - **Not built yet:** `V3Importer` and the successor-hook migration.
 
+### 3.0.2 Audit fixes (Dec 4)
+
+An audit on Dec 4 reproduced several attacks. What needed no design decision is fixed; the rest is in `todos.md` at the repo root. `contracts/test/AuditPoC.t.sol` has a regression test for each fix (`test_fixed_*`) and a reproduction of each open problem (`test_open_*`).
+
+- **Migrate pricing.** The incoming bundle is valued at spot and at the TWAP, and the lower result wins. Before, it was valued at spot alone, which can sit 500 ticks from the TWAP for one transaction.
+- **Dead pools.** `rebalance` and migrating into a strategy revert with `DeadPool` while no liquidity is in range in that pool. Such a pool's price, and so its TWAP, can be moved for free.
+- **Rebalance swap.** Its price limit is the edge of the guard band around the TWAP, not 500 ticks past wherever spot stands, and it does not swap into an empty pool.
+- **Every range is checked.** A range from a policy must contain the TWAP, like a signed one. A curator can only upgrade to a policy the owner approved with `setPolicyAllowed`.
+- **Guard bounds.** `setGuard` accepts a window of at least 5 minutes and a deviation of 1 to 500 ticks, so the guard cannot be switched off.
+- **Signer timelock.** Installing or replacing a signer on a strategy that holds deposits waits out the upgrade delay (`executeSigner`). Removing one is immediate.
+- **Auto-follow rules are on-chain.** `setAutoFollow(enabled, minGainBps, maxSlippageBps, cooldown, allowed)` stores all four rules. `follow` reverts unless each holds, and measures slippage against the TWAP-priced quote, not the price in the caller's transaction. The fixed one-day cooldown is gone.
+- **Scorecards.** Fee APR reads 0 until one checkpoint interval of history exists.
+- **Deploy.** The upgrade delay is a constructor argument (`UPGRADE_DELAY`, default 2 days). The deploy script approves the three policies, and creates `contracts/deployments/` if it is missing (it failed on a fresh checkout before).
+- **Tests.** Time now moves with `vm.getBlockTimestamp()`. Under `via_ir`, `vm.warp(block.timestamp + x)` in a loop kept warping to the same instant, so the old `_churn` helper covered 5 minutes instead of 2 hours.
+
 ### 3.0.1 Deploy and seed (Dec 4)
 
-- **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimates about 22.6M gas, roughly 0.00002 ETH. Verification runs on Blockscout and needs no API key.
+- **Target: Unichain Sepolia (1301).** It uses the canonical PoolManager `0x00B0…62AC`. A dry run of the full deploy against real chain state estimated about 22.6M gas, roughly 0.00002 ETH, before the Dec 4 fixes; on a local chain the fixes add about 1M. Verification runs on Blockscout and needs no API key.
 - **`script/01_DeployOmega.s.sol`** does the whole demo in one run. With `--broadcast` it writes `contracts/deployments/<chainId>.json`. It:
   - deploys the mWETH (18 decimals) and mUSDC (6 decimals) test tokens, whose `mint` is public so they double as a faucet;
-  - deploys the hook at a mined CREATE2 address, plus the autopilot, the three policies and `DemoSwapper`;
+  - deploys the hook at a mined CREATE2 address, plus the autopilot, the three policies (approved for upgrades) and `DemoSwapper`;
   - sets up pool A (0.30%, spacing 60) and pool B (0.05%, spacing 10) at $3,412.58;
   - creates the strategies: Wide (±3000 ticks) and Tight (±600) on A, Adaptive (volatility ×3, half-width 600–4000) and AI Pilot (±400, with an AI signer) on B;
   - seeds deposits sized to the app's TVLs, writes the first checkpoint, then runs swap volume.

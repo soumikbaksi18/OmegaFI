@@ -248,14 +248,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     placeholderData: (prev) => prev,
   });
 
-  // Mirror the on-chain autopilot switch into the editable config (the rest of the config is UI-only).
+  // Mirror the rules stored in CuratorAutopilot into the editable config. All four are enforced on-chain.
+  // cooldown === 0 means this wallet has never saved rules: keep the app's defaults until it does.
   const chainFollow = snap?.autoFollow;
   useEffect(() => {
-    if (!chainFollow) return;
-    const { enabled, minGainBps } = chainFollow;
-    if (enabled !== state.autoFollow.enabled || minGainBps !== state.autoFollow.minImprovementBps) {
-      dispatch({ type: "autoFollow", config: { ...state.autoFollow, enabled, minImprovementBps: minGainBps }, log: false });
-    }
+    if (!chainFollow || chainFollow.cooldown === 0) return;
+    const next: AutoFollowConfig = {
+      enabled: chainFollow.enabled,
+      minImprovementBps: chainFollow.minGainBps,
+      maxSlippageBps: chainFollow.maxSlippageBps,
+      cooldownHours: Math.round(chainFollow.cooldown / 3600),
+      allowed: chainFollow.allowed,
+    };
+    const cur = state.autoFollow;
+    const same =
+      next.enabled === cur.enabled &&
+      next.minImprovementBps === cur.minImprovementBps &&
+      next.maxSlippageBps === cur.maxSlippageBps &&
+      next.cooldownHours === cur.cooldownHours &&
+      [...next.allowed].sort().join() === [...cur.allowed].sort().join();
+    if (!same) dispatch({ type: "autoFollow", config: next, log: false });
   }, [chainFollow, state.autoFollow]);
 
   /** Wallet + clients for a write, connecting and switching to the target chain if needed. */
@@ -396,10 +408,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       setAutoFollow: async (config) => {
         if (isLive) {
-          await runTx("Autopilot update", (ctx) => tx.setAutoFollow(ctx, config.enabled, config.minImprovementBps));
+          await runTx("Autopilot update", (ctx) =>
+            tx.setAutoFollow(ctx, {
+              enabled: config.enabled,
+              minGainBps: config.minImprovementBps,
+              maxSlippageBps: config.maxSlippageBps,
+              cooldownHours: config.cooldownHours,
+              allowed: config.allowed,
+            }),
+          );
         }
         dispatch({ type: "autoFollow", config, log: !isLive });
-        toast("Autopilot rules saved", config.enabled ? "The hook enforces these on every move" : "Autopilot is off", "info");
+        toast("Autopilot rules saved", config.enabled ? "follow() reverts unless every rule holds" : "Autopilot is off", "info");
       },
 
       faucet: async () => {
