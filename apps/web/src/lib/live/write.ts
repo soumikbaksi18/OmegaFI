@@ -160,6 +160,64 @@ export async function migrate(
   return { hash, sharesOut: Number(ev?.args.sharesOut ?? sharesOut) / SHARE_UNIT };
 }
 
+/** What a withdrawal would pay right now, from OmegaLens.previewWithdraw (the vault's own code, rolled back). */
+export async function quoteWithdraw(ctx: Pick<TxCtx, "client" | "dep" | "account">, snap: LiveSnapshot, slug: StrategyId, fraction: number) {
+  const r = snap.raw[slug];
+  const balance = await ctx.client.readContract({
+    address: ctx.dep.vault,
+    abi: omegaVaultAbi,
+    functionName: "balanceOf",
+    args: [ctx.account, r.id],
+  });
+  const shares = fraction >= 1 ? balance : (balance * BigInt(Math.round(fraction * 10_000))) / 10_000n;
+  if (shares === 0n) return { shares, amount0: 0n, amount1: 0n, weth: 0, usdc: 0 };
+  const { result } = await ctx.client.simulateContract({
+    address: ctx.dep.lens,
+    abi: omegaLensAbi,
+    functionName: "previewWithdraw",
+    args: [r.id, ctx.account, shares],
+    account: ctx.account,
+  });
+  const [amount0, amount1] = result;
+  const [weth, usdc] = snap.wethIs0 ? [amount0, amount1] : [amount1, amount0];
+  return { shares, amount0, amount1, weth: Number(weth) / 1e18, usdc: Number(usdc) / 1e6 };
+}
+
+/**
+ * One transaction: vault.withdraw(id, shares, min0, min1, to). Pro-rata in kind, never blocked by the price guard.
+ * Fees earned in the last 7 days are still vesting: the unvested part stays with the LPs who remain, and the
+ * preview already has it taken off. Steps: 0 quote, 1 sign, 2 mined.
+ */
+export async function withdraw(ctx: TxCtx, snap: LiveSnapshot, slug: StrategyId, fraction: number, slippageBps: number, onStep: OnStep) {
+  const r = snap.raw[slug];
+  onStep(0);
+  const q = await quoteWithdraw(ctx, snap, slug, fraction);
+  if (q.shares === 0n) throw new Error("You hold no shares in this strategy");
+  const slip = BigInt(Math.max(0, Math.min(10_000, Math.round(slippageBps))));
+  const { hash, logs } = await send(
+    ctx,
+    {
+      address: ctx.dep.vault,
+      abi: omegaVaultAbi,
+      functionName: "withdraw",
+      args: [r.id, q.shares, (q.amount0 * (10_000n - slip)) / 10_000n, (q.amount1 * (10_000n - slip)) / 10_000n, ctx.account],
+    },
+    { onSimulated: () => onStep(1), onSigned: () => onStep(2) },
+  );
+  const ev = parseEventLogs({ abi: omegaVaultAbi, eventName: "Withdraw", logs })[0];
+  const left = parseEventLogs({ abi: omegaVaultAbi, eventName: "Forfeited", logs })[0];
+  const [a0, a1] = ev ? [ev.args.amount0, ev.args.amount1] : [q.amount0, q.amount1];
+  const [weth, usdc] = snap.wethIs0 ? [a0, a1] : [a1, a0];
+  const [fWeth, fUsdc] = left ? (snap.wethIs0 ? [left.args.amount0, left.args.amount1] : [left.args.amount1, left.args.amount0]) : [0n, 0n];
+  return {
+    hash,
+    weth: Number(weth) / 1e18,
+    usdc: Number(usdc) / 1e6,
+    /** unvested fees left behind for the LPs who stay (0 after 7 days in) */
+    forfeitedUsd: (Number(fWeth) / 1e18) * snap.ethUsd + Number(fUsdc) / 1e6,
+  };
+}
+
 export interface AutoFollowRules {
   enabled: boolean;
   minGainBps: number;
@@ -208,7 +266,13 @@ export function errMessage(e: unknown): string {
 }
 
 const REVERT_TEXT: Record<string, string> = {
-  PriceGuard: "Price is too far from the 30-min TWAP: the hook refuses to move liquidity right now",
+  PriceGuard: "Price is too far from the 30-min TWAP: the vault refuses to move liquidity right now. Withdrawals still work",
+  PriceUnanchored: "No liquidity at the current price in that pool, so there is no price to act on. Try again later",
+  NotSeeded: "This strategy has no deposits yet: its curator makes the first one",
+  RebalanceCooldown: "This strategy was rebalanced recently. Try again after the cooldown",
+  InRange: "The strategy is still in range: only its curator can rebalance it now",
+  BadRange: "The vault rejected that range",
+  Overflow: "Amount too large",
   DeadPool: "No liquidity is in range in that pool right now, so the hook does not trust its price. Try again later",
   BadConfig: "Slippage can be at most 10% and the cooldown at least 1 hour",
   Slippage: "Price moved: fewer shares than the minimum. Try again",

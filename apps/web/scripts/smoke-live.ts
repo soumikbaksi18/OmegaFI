@@ -8,7 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
 import { getDeployment } from "@omegafi/shared";
 import { fetchActivity, fetchLive } from "../src/lib/live/read";
-import { deposit, faucet, migrate, quoteDeposit, setAutoFollow } from "../src/lib/live/write";
+import { deposit, faucet, migrate, quoteDeposit, quoteWithdraw, setAutoFollow, withdraw } from "../src/lib/live/write";
 
 const ANVIL_USER_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
@@ -49,6 +49,16 @@ async function main() {
   snap = await fetchLive(client, dep, account.address);
   console.log("positions:", snap.positions.map((p) => `${p.strategyId} ${p.shares.toFixed(2)} sh $${p.valueUsd.toFixed(2)}`).join(", "));
   console.log("autoFollow:", snap.autoFollow, "wallet mWETH", snap.wallet && Number(snap.wallet.weth) / 1e18);
+
+  console.log("withdraw 50% of Tight");
+  const wq = await quoteWithdraw(ctx, snap, "tight", 0.5);
+  const w = await withdraw(ctx, snap, "tight", 0.5, 50, log("withdraw"));
+  console.log(
+    `  quoted ${wq.weth.toFixed(6)} mWETH + ${wq.usdc.toFixed(2)} mUSDC, received ${w.weth.toFixed(6)} + ${w.usdc.toFixed(2)}, left vesting $${w.forfeitedUsd.toFixed(4)}`,
+  );
+  if (Math.abs(wq.weth - w.weth) > 1e-12 || Math.abs(wq.usdc - w.usdc) > 1e-6) throw new Error("withdraw quote != execution");
+  snap = await fetchLive(client, dep, account.address);
+  console.log("alpha:", snap.strategies.map((s) => `${s.name} ${s.scorecard.alpha}%`).join(", "));
 
   const activity = await fetchActivity(client, dep, snap, account.address);
   console.log("activity:");

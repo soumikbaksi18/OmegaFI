@@ -4,6 +4,8 @@ export { curatorHookAbi } from "./CuratorHook";
 export { omegaVaultAbi } from "./OmegaVault";
 export { curatorAutopilotAbi } from "./CuratorAutopilot";
 export { omegaLensAbi } from "./OmegaLens";
+export { managerRegistryAbi } from "./ManagerRegistry";
+export { v3ImporterAbi } from "./V3Importer";
 export { demoSwapperAbi } from "./DemoSwapper";
 export { mockErc20Abi } from "./MockERC20";
 export { rangePolicyAbi } from "./IRangePolicy";

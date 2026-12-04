@@ -13,13 +13,16 @@ import {CuratorHook} from "../CuratorHook.sol";
 /// For every price band near the TWAP it reads the hook's volume map (what traded there over the last 24-48h) and
 /// the pool's liquidity in that band, and scores the band by volume / liquidity: the trading a unit of liquidity
 /// there actually served. It then picks the window of `widthBands` consecutive bands with the best total score
-/// among those that still hold the TWAP with one band to spare on each side, so the range is always in range.
+/// among those the vault will accept: the TWAP at least a quarter of the width from either edge.
 /// The busiest band is not always the best one: a crowded band splits its fees among more liquidity.
-/// params = abi.encode(PoolId poolId, uint16 widthBands), 3 <= widthBands <= MAX_WIDTH_BANDS
+/// params = abi.encode(PoolId poolId, uint16 widthBands), widthBands <= MAX_WIDTH_BANDS and wide enough to leave
+/// that margin on both sides (5 bands at a tick spacing of 60)
 contract VolumeSeekerPolicy is IRangePolicy {
     using StateLibrary for IPoolManager;
 
     uint256 public constant MAX_WIDTH_BANDS = 40;
+    /// @notice The vault's default price-guard band; ranges keep the TWAP at least this far from their edges.
+    uint256 public constant MIN_MARGIN_TICKS = 100;
 
     CuratorHook public immutable hook;
     IPoolManager public immutable poolManager;
@@ -37,14 +40,19 @@ contract VolumeSeekerPolicy is IRangePolicy {
         int24 spacing = ctx.tickSpacing;
         int24 twapBand = hook.bandOf(ctx.twapTick, spacing);
 
-        // every window of `width` bands that keeps the TWAP band off its two edge bands lies inside these bands
-        uint256 n = 2 * uint256(width) - 3;
-        int24 first = twapBand - int24(uint24(width)) + 2;
+        // The vault only accepts a range that holds the TWAP at least a quarter of its width, and at least
+        // MIN_MARGIN_TICKS, from either edge. In bands: `k` whole bands on each side of the TWAP's band.
+        uint256 k = (uint256(width) + 3) / 4;
+        uint256 byTicks = MIN_MARGIN_TICKS / uint256(uint24(spacing)) + 1;
+        if (byTicks > k) k = byTicks;
+        if (width < 2 * k + 1) revert BadWidth();
+        uint256 windows = width - 2 * k; // start band from twapBand - (width - 1 - k) to twapBand - k
+        uint256 n = uint256(width) + windows - 1;
+        int24 first = twapBand - int24(uint24(width)) + 1 + int24(uint24(k));
         uint256[] memory score = _scores(poolId, first, n, spacing, hook.bandOf(ctx.spotTick, spacing));
 
-        // slide the window; on ties the earliest of the best is replaced only by a strictly better one, and the
-        // scan starts from the centred window so that an empty map gives a range centred on the TWAP
-        uint256 windows = n - width + 1; // = width - 2
+        // slide the window, starting from the centred one, replaced only by a strictly better one: an empty map
+        // gives a range centred on the TWAP
         uint256 centred = (windows - 1) / 2;
         uint256 best = centred;
         uint256 bestSum = _sum(score, centred, width);
@@ -86,9 +94,9 @@ contract VolumeSeekerPolicy is IRangePolicy {
         }
         for (uint256 i; i < n; ++i) {
             if (i > 0) liq += _net(poolId, (first + int24(int256(i))) * spacing);
-            // volume in a band that holds no liquidity now was served by liquidity that has since left; whoever
-            // moves in would have it to themselves, which the +1 keeps finite
-            if (score[i] > 0) score[i] = score[i] * 1e18 / (uint256(liq > 0 ? liq : int256(0)) + 1);
+            // a band with no liquidity now tells us nothing about what liquidity there would earn (and dust volume
+            // credited to it would otherwise look infinitely attractive), so it scores nothing
+            if (score[i] > 0) score[i] = liq > 0 ? score[i] * 1e18 / uint256(liq) : 0;
         }
     }
 

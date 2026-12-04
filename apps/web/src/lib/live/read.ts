@@ -197,6 +197,7 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
       rangeUpper,
       scorecard: {
         feeApr,
+        alpha: Number(r.card.alphaBps) / 100,
         timeInRange: Number(r.card.timeInRangeBps) / 100,
         volTicks: r.card.volTicks,
         // the contract reports no APR until one checkpoint interval of history exists
@@ -243,7 +244,8 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
     Promise.all(
       positions.map(async (p) => {
         const id = raw[p.strategyId].id;
-        const [bestId, fromApr, bestApr] = await client.readContract({ ...autopilot, functionName: "recommend", args: [id] });
+        // recommend() ranks by alpha: what a share made against simply holding its tokens, net of everything
+        const [bestId, fromAlpha, bestAlpha] = await client.readContract({ ...autopilot, functionName: "recommend", args: [id] });
         const to = slugOf(dep, bestId);
         if (!to || bestId === id) return null;
         const cur = strategies.find((x) => x.id === p.strategyId)!;
@@ -251,8 +253,8 @@ export async function fetchLive(client: PublicClient, dep: Deployment, user?: Ad
         const rec: Recommendation = {
           from: p.strategyId,
           to,
-          expectedGainBps: Number(bestApr - fromApr),
-          reason: `${best.name} earned ${(Number(bestApr) / 100).toFixed(1)}% APR vs ${(Number(fromApr) / 100).toFixed(1)}% for ${cur.name}, measured by the hook over the last ${best.scorecard.window}.`,
+          expectedGainBps: Number(bestAlpha - fromAlpha),
+          reason: `${best.name} beat holding by ${(Number(bestAlpha) / 100).toFixed(2)}% vs ${(Number(fromAlpha) / 100).toFixed(2)}% for ${cur.name}, measured on-chain over the last ${best.scorecard.window}.`,
         };
         return rec;
       }),
@@ -331,6 +333,9 @@ function policyLabel(slug: StrategyId, params: Hex, dep: Deployment, policy: Add
   if (p === dep.volatilityPolicy.toLowerCase() && params.length >= 2 + 64 * 3) {
     return `VolatilityPolicy · ${word(0)}× vol, ±${int24(word(1))}–${int24(word(2))} ticks`;
   }
+  if (p === dep.volumeSeekerPolicy?.toLowerCase() && params.length >= 2 + 64 * 2) {
+    return `VolumeSeekerPolicy · ${word(1)} bands, by the hook's volume map`;
+  }
   if (p === dep.fullRangePolicy.toLowerCase()) return "FullRangePolicy";
   return "Custom policy";
 }
@@ -362,6 +367,7 @@ const activityEvents = parseAbi([
   "event Migrate(address indexed user, uint256 indexed fromId, uint256 indexed toId, uint256 sharesIn, uint256 sharesOut)",
   "event Rebalance(uint256 indexed id, int24 tickLower, int24 tickUpper, uint128 liquidity, bool signal)",
   "event UpgradeProposed(uint256 indexed id, address policy, uint64 eta, bytes params)",
+  "event Forfeited(uint256 indexed id, address indexed user, uint256 amount0, uint256 amount1)",
   "event Followed(address indexed user, uint256 indexed fromId, uint256 indexed toId, int256 edgeBps, uint256 llrE4)",
   "event AutoFollowSet(address indexed user, bool enabled, uint16 minEdgeBps, uint16 maxLossBps)",
 ]);

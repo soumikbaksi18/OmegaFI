@@ -1,0 +1,27 @@
+{
+  "name": "@omegafi/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OmegaFI hosted extras: REST reads, gasless signal relayer, webhooks and an optional keeper",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e:local": "tsx scripts/e2e-local.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@omegafi/sdk": "workspace:*",
+    "@omegafi/shared": "workspace:*",
+    "hono": "^4.13.23",
+    "tsx": "^4.23.15",
+    "viem": "^2.58.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

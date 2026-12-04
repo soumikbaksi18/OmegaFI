@@ -21,10 +21,13 @@ import {OmegaScript} from "./base/OmegaScript.sol";
 import {CuratorHook} from "../src/CuratorHook.sol";
 import {OmegaVault} from "../src/OmegaVault.sol";
 import {OmegaLens} from "../src/OmegaLens.sol";
+import {ManagerRegistry} from "../src/ManagerRegistry.sol";
 import {CuratorAutopilot} from "../src/CuratorAutopilot.sol";
 import {StaticWidthPolicy} from "../src/policies/StaticWidthPolicy.sol";
 import {FullRangePolicy} from "../src/policies/FullRangePolicy.sol";
 import {VolatilityPolicy} from "../src/policies/VolatilityPolicy.sol";
+import {VolumeSeekerPolicy} from "../src/policies/VolumeSeekerPolicy.sol";
+import {V3Importer, IV3PositionManager} from "../src/periphery/V3Importer.sol";
 import {DemoSwapper} from "../src/demo/DemoSwapper.sol";
 
 /// @notice Deploys the whole OmegaFI demo in one run and seeds it so the app has real numbers:
@@ -47,9 +50,12 @@ contract DeployOmega is OmegaScript {
         OmegaVault vault;
         CuratorAutopilot autopilot;
         OmegaLens lens;
+        ManagerRegistry registry;
         StaticWidthPolicy staticPolicy;
         FullRangePolicy fullRange;
         VolatilityPolicy volPolicy;
+        VolumeSeekerPolicy seekerPolicy;
+        V3Importer v3Importer; // only when V3_POSITION_MANAGER is set
         DemoSwapper swapper;
         PoolKey keyA;
         PoolKey keyB;
@@ -57,6 +63,7 @@ contract DeployOmega is OmegaScript {
         uint256 tight;
         uint256 adaptive;
         uint256 aiPilot;
+        uint256 seeker;
         address deployer;
         address aiSigner;
         uint256 startBlock;
@@ -86,9 +93,17 @@ contract DeployOmega is OmegaScript {
         d.autopilot = new CuratorAutopilot(d.vault, checkpointInterval);
         d.vault.setAutopilot(address(d.autopilot));
         d.lens = new OmegaLens(d.autopilot);
+        // the registry owns the vault from here on: strategies are listed through it
+        d.registry = new ManagerRegistry(d.autopilot, d.deployer, uint128(vm.envOr("MANAGER_BOND_WEI", uint256(0.05 ether))));
+        d.vault.transferOwnership(address(d.registry));
         d.staticPolicy = new StaticWidthPolicy();
         d.fullRange = new FullRangePolicy();
         d.volPolicy = new VolatilityPolicy();
+        d.seekerPolicy = new VolumeSeekerPolicy(d.hook);
+        // The v3 importer needs Uniswap v3's NonfungiblePositionManager on this chain. Its address is not built
+        // in: set V3_POSITION_MANAGER (from Uniswap's deployment docs) to deploy the importer.
+        address v3 = vm.envOr("V3_POSITION_MANAGER", address(0));
+        if (v3 != address(0)) d.v3Importer = new V3Importer(IV3PositionManager(v3), d.vault);
         d.swapper = new DemoSwapper(d.poolManager);
 
         // ---- pools
@@ -102,12 +117,24 @@ contract DeployOmega is OmegaScript {
         d.poolManager.initialize(d.keyB, sqrtP);
 
         // ---- strategies (the app's four cards)
-        d.wide = d.vault.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(3000)), d.deployer);
-        d.tight = d.vault.createStrategy(d.keyA, d.staticPolicy, abi.encode(int24(600)), d.deployer);
+        d.registry.setPoolAllowed(d.keyA, true);
+        d.registry.setPoolAllowed(d.keyB, true);
+        d.registry.setPermissionless(true);
+        // house strategies: no bond. Wide and Tight charge nothing; Adaptive and AI Pilot take 10% of new alpha.
+        d.wide = d.registry.list(d.keyA, d.staticPolicy, abi.encode(int24(3000)), d.deployer, 0);
+        d.tight = d.registry.list(d.keyA, d.staticPolicy, abi.encode(int24(600)), d.deployer, 0);
         d.adaptive =
-            d.vault.createStrategy(d.keyB, d.volPolicy, abi.encode(uint32(3), int24(600), int24(4000)), d.deployer);
-        d.aiPilot = d.vault.createStrategy(d.keyB, d.staticPolicy, abi.encode(int24(400)), d.deployer);
+            d.registry.list(d.keyB, d.volPolicy, abi.encode(uint32(3), int24(600), int24(4000)), d.deployer, 1000);
+        d.aiPilot = d.registry.list(d.keyB, d.staticPolicy, abi.encode(int24(400)), d.deployer, 1000);
         d.autopilot.setSigner(d.aiPilot, d.aiSigner);
+        // AI Pilot may place up to 20% in another strategy of the pair, for at most 3 days, with a 3% stop
+        d.vault.setSleeveTerms(d.aiPilot, 2000, 3 days, 300);
+        // Volume Seeker: a 10-band (600-tick) range on pool A, placed where volume per unit of liquidity is highest
+        d.seeker = d.registry.list(d.keyA, d.seekerPolicy, abi.encode(d.keyA.toId(), uint16(10)), d.deployer, 1000);
+        // the rule contracts outside managers may list with
+        d.registry.setPolicyAllowed(address(d.staticPolicy), true);
+        d.registry.setPolicyAllowed(address(d.volPolicy), true);
+        d.registry.setPolicyAllowed(address(d.seekerPolicy), true);
 
         // ---- seed liquidity (USD sizes roughly match the app's demo TVLs)
         d.weth.mint(d.deployer, 1_000 ether);
@@ -120,6 +147,7 @@ contract DeployOmega is OmegaScript {
         _seed(d, d.tight, 134_000, ethPrice);
         _seed(d, d.adaptive, 175_000, ethPrice);
         _seed(d, d.aiPilot, 95_000, ethPrice);
+        _seed(d, d.seeker, 60_000, ethPrice);
 
         // ---- first scorecard snapshot, then volume so fees accrue against it
         d.autopilot.checkpoint();
@@ -164,9 +192,13 @@ contract DeployOmega is OmegaScript {
         console2.log("OmegaVault       ", address(d.vault));
         console2.log("CuratorAutopilot ", address(d.autopilot));
         console2.log("OmegaLens        ", address(d.lens));
+        console2.log("ManagerRegistry  ", address(d.registry));
         console2.log("DemoSwapper      ", address(d.swapper));
         console2.log("mWETH            ", address(d.weth));
         console2.log("mUSDC            ", address(d.usdc));
+        console2.log("VolumeSeekerPolicy", address(d.seekerPolicy));
+        console2.log("V3Importer       ", address(d.v3Importer));
+        console2.log("Volume Seeker strategy id", d.seeker);
         console2.log("strategies: wide / tight / adaptive / aiPilot", d.wide, d.tight, d.adaptive);
         console2.log("                                      aiPilot", d.aiPilot);
     }
@@ -182,10 +214,13 @@ contract DeployOmega is OmegaScript {
         vm.serializeAddress(o, "vault", address(d.vault));
         vm.serializeAddress(o, "autopilot", address(d.autopilot));
         vm.serializeAddress(o, "lens", address(d.lens));
+        vm.serializeAddress(o, "registry", address(d.registry));
         vm.serializeAddress(o, "swapper", address(d.swapper));
         vm.serializeAddress(o, "staticWidthPolicy", address(d.staticPolicy));
         vm.serializeAddress(o, "fullRangePolicy", address(d.fullRange));
         vm.serializeAddress(o, "volatilityPolicy", address(d.volPolicy));
+        vm.serializeAddress(o, "volumeSeekerPolicy", address(d.seekerPolicy));
+        vm.serializeAddress(o, "v3Importer", address(d.v3Importer));
         vm.serializeAddress(o, "mWETH", address(d.weth));
         vm.serializeAddress(o, "mUSDC", address(d.usdc));
         vm.serializeAddress(o, "currency0", Currency.unwrap(d.keyA.currency0));
@@ -197,9 +232,11 @@ contract DeployOmega is OmegaScript {
         vm.serializeUint(s, "wide", d.wide);
         vm.serializeUint(s, "tight", d.tight);
         vm.serializeUint(s, "adaptive", d.adaptive);
+        vm.serializeUint(s, "seeker", d.seeker);
         string memory strategies = vm.serializeUint(s, "aiPilot", d.aiPilot);
         string memory json = vm.serializeString(o, "strategies", strategies);
 
+        vm.createDir(DEPLOYMENTS_DIR, true); // first deploy: the folder may not exist yet
         vm.writeJson(json, _deploymentPath());
         console2.log("wrote", _deploymentPath());
     }

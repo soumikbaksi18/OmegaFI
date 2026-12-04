@@ -74,7 +74,7 @@ OmegaFI is **one shared layer that holds all the liquidity**, with **many manage
 5. **Leave** at any time. Your principal is never locked, and withdrawals work even when everything else is paused by the price guard.
 6. **Bring a Uniswap v3 position** with the importer: one transaction empties it, deposits what fits the strategy's token mix, and refunds the rest.
 
-**Loyalty reward (vesting, planned):** fees you earn unlock over time, for example over 7 days. If you leave OmegaFI early, your unvested fees go to the LPs who stayed. Switching strategies inside OmegaFI keeps your vesting clock running. You're free to move inside OmegaFI, and rewarded for staying in it.
+**Loyalty reward (fee vesting):** the fees you earn unlock over 7 days, counted from when you entered OmegaFI. If you withdraw before then, the part still locked stays in the strategy for the LPs who remain. Switching strategies inside OmegaFI keeps your clock running and forfeits nothing. Only fees are ever at stake: a withdrawal always returns your principal. You're free to move inside OmegaFI, and rewarded for staying in it.
 
 ### For managers
 
@@ -88,14 +88,15 @@ Managers build strategies in one of two ways:
 
 **Integration points:**
 
-- **Contracts (source of truth):** set a signing key and submit signed ranges. Anyone can relay a signed range, so a manager never needs to hold gas. Once a strategy has LPs, a new signing key takes effect only after a 2-day public delay. Open registration of new strategies is planned; today the owner lists them.
+- **Contracts (source of truth):** set a signing key and submit signed ranges. Anyone can relay a signed range, so a manager never needs to hold gas. Once a strategy has LPs, a new signing key takes effect only after a 2-day public delay.
+- **Listing a strategy (`ManagerRegistry`):** post a bond in ETH, name an approved pool, a rule contract and your performance fee (at most 20% of new alpha, fixed for good), and you are the strategy's curator. You seed it with the first deposit. The bond comes back 7 days after you ask to retire; until then governance can slash it.
 - **OmegaLens (free reads):** preview exactly what an action would do before sending it, read the leaderboard, and check whether a range would be accepted. See [Contracts](#contracts).
 - **Events:** the contracts announce what matters. The hook emits `OutOfRange` ("your range stopped earning"); the vault emits deposits, withdrawals, migrations and rebalances.
-- **SDK (TypeScript, planned):** read market data, listen to events, sign and submit ranges. A manager bot fits in a few dozen lines.
-- **Hosted extras (planned):** a gasless relayer (managers sign, OmegaFI pays gas), webhooks and a REST API. These help but are never required. The contracts verify every signature and validate every range, so a relayer can't alter a manager's decision.
+- **SDK (`@omegafi/sdk`, TypeScript on viem):** read the leaderboard and markets, dry-run a range, sign and submit it, deposit, withdraw and migrate, and subscribe to events. `packages/sdk/examples/manager-bot.ts` is a complete manager bot in about 40 lines.
+- **API server (`@omegafi/api`):** a gasless relayer (managers sign, the relayer pays gas), signed webhooks for OmegaFI events, read endpoints and an optional keeper loop. It helps but is never required. The contracts verify every signature and validate every range, so the relayer can't alter a manager's decision; it checks the signer before spending gas.
 - **Automation without servers:** `OmegaReactive` (on Reactive Network) listens for the hook's `OutOfRange` events and asks `OmegaKeeper` to rebalance the strategy once the vault allows it, and to write scorecard checkpoints on a timer. The keeper has no privileges: the vault's own rules decide whether anything happens. Built and tested locally; not yet run on Reactive's network.
 
-**Why managers join:** they keep their strategy private, build a track record nobody can fake, and reach LPs without building or securing a vault. A performance fee paid only on real results is planned.
+**Why managers join:** they keep their strategy private, build a track record nobody can fake, and reach LPs without building or securing a vault. They are paid a performance fee only for real results: a share of the alpha their strategy produces over simply holding, counted against a high-water mark so the same ground is never paid for twice. Scorecards show alpha after that fee.
 
 ### Why LPs can trust strategies they can't see
 
@@ -116,8 +117,11 @@ Because every strategy lives inside one shared layer, moving between them costs 
 **The volume map: data only a hook can produce.**
 The hook sees every swap, so it records how much traded in each price band over the last 24 to 48 hours. Any manager can read it. OmegaFI's own Volume Seeker strategy combines it with the pool's liquidity in each band and places its range where trading per unit of liquidity has been highest. That is often not simply where volume is highest, because a crowded band splits its fees among more liquidity.
 
-**Scout sleeve: extra yield with a safety net (opt-in, planned).**
-An LP can allow a small slice of their position, for example 10%, to move temporarily into other pools where fees are currently beating volatility. That slice comes back automatically when the opportunity ends, a time limit passes, or a loss limit is hit. The rest stays in the core strategy.
+**Scout sleeve: a slice in the pair's other fee tier, with a safety net.**
+A strategy can say, before it takes any LPs, that it may place up to 20% of its funds in another listed strategy of the same pair, typically in the pool with the other fee tier, when that is where the fees are. LPs opt in by choosing such a strategy. Sending the slice out is a migration like any LP's: no tokens move, and both pools must pass the price guard. The slice comes back when its manager calls it, and anyone can bring it back once it has been out for the strategy's time limit or has lost more than its stop-loss. LPs can deposit and withdraw the whole time; their part of the slice goes in and comes out with them.
+
+**Dynamic fees.**
+In a pool created with a dynamic fee, the hook sets the swap fee from the volatility it measures: 0.05% when the market is calm, rising to at most 1% when it is moving, which is when LPs lose most to arbitrage.
 
 ## How OmegaFI compares
 
@@ -137,8 +141,9 @@ Arrakis and Gamma are managers. OmegaFI is the place where managers like them ca
 | Contract | Role |
 |---|---|
 | **CuratorHook** | The gate and the measuring instrument. Lets only the vault add liquidity, refuses donations, keeps the price oracle, and records each strategy's time in range on every swap. Holds no funds. |
-| **OmegaVault** | The shared layer that holds all funds. Runs deposits, withdrawals, migrations and rebalances, and validates every range a manager asks for. LP shares are ERC-6909 tokens here. |
-| **CuratorAutopilot** | Measurement and automation on top: checkpoints, Proof of Alpha scorecards, the auto-follow test, relaying signed manager ranges, and timelocked strategy upgrades. |
+| **OmegaVault** | The shared layer that holds all funds. Runs deposits, withdrawals, migrations, rebalances, fee vesting and sleeves, and validates every range a manager asks for. LP shares are ERC-6909 tokens here. Most of its logic lives in the `VaultLogic` library, which the vault calls in its own context, because one contract cannot exceed 24 KB. |
+| **CuratorAutopilot** | Measurement and automation on top: checkpoints, Proof of Alpha scorecards, performance fees, the auto-follow test, relaying signed manager instructions, and timelocked strategy upgrades. |
+| **ManagerRegistry** | Owns the vault. Managers list strategies here with a bond; governance approves pools and sets the guard parameters. |
 | **Policies** | Rule strategies. Each is a small public contract that picks a range from the market state: full range, fixed width, volatility-adjusted, and Volume Seeker. |
 | **V3Importer** | Moves a Uniswap v3 position into a strategy in one transaction. No privileges. |
 | **OmegaReactive / OmegaKeeper** | Keeper-less automation through Reactive Network. No privileges. |
@@ -173,9 +178,9 @@ OmegaFI uses four of v4's hook callbacks, set in `getHookPermissions()` in `Cura
 
 | Callback | When Uniswap calls it | What OmegaFI does |
 |---|---|---|
-| `afterInitialize` | Once, when a pool is created | Starts the hook's own price oracle for that pool |
+| `afterInitialize` | Once, when a pool is created | Starts the hook's own price oracle for that pool, and sets the starting fee of a dynamic-fee pool |
 | `beforeAddLiquidity` | Whenever someone tries to add liquidity | Reverts for everyone except the vault, so all liquidity in OmegaFI pools goes through strategies |
-| `afterSwap` | After every trade | Updates the average price and volatility, updates time in range for every strategy, adds the trade to the volume map, and emits `OutOfRange` when a strategy stops earning |
+| `afterSwap` | After every trade | Updates the average price and volatility, updates time in range for every strategy, adds the trade to the volume map, updates the fee of a dynamic-fee pool, and emits `OutOfRange` when a strategy stops earning |
 | `beforeDonate` | Whenever someone tries to donate to the pool | Always reverts. A donation pays "fees" without any trading, which could be used to fake a strategy's performance |
 
 A v4 hook's permissions are encoded in the last bits of its address, so the hook address is mined to match exactly these four. The deploy script does this with `HookMiner`.
@@ -191,14 +196,9 @@ The hook is kept small on purpose, because its code runs on every swap. A strate
 | Position salt | Each strategy owns its own position, keyed by `salt = strategy id`, so many strategies can share one pool. |
 | The vault calls `modifyLiquidity` and `swap` itself | Adding and removing liquidity, and the swap during a rebalance. The hook sees these like any other action, so a rebalance swap is measured by the oracle the same way a trader's swap is. |
 | Singleton PoolManager | Every pool lives in one contract, so migrating between pools of the same pair (for example 0.30% to 0.05%) is still one transaction. |
+| Dynamic fees (`updateDynamicLPFee`) | In dynamic-fee pools the hook sets the fee from measured volatility, without needing a `beforeSwap` callback. |
 
 LP shares are also ERC-6909 tokens, issued by the vault, with one token id per strategy.
-
-### Planned
-
-| Addition | Why |
-|---|---|
-| `beforeSwap` with dynamic fees | Adjust the pool fee to volatility, so LPs earn more in volatile markets. |
 
 `beforeRemoveLiquidity` isn't needed: outsiders can't add liquidity, so they have none to remove.
 
@@ -225,12 +225,27 @@ Each rule below is enforced on-chain and has a test in `contracts/test/`.
 | Moving a user into a strategy that is about to change | Strategies with a pending policy or signer change are never follow targets. |
 | One unsettled pool stalling everyone's scorecards | A checkpoint never fails because of one pool; that pool's strategies simply get no score for the interval. |
 | Resetting the volatility estimate with dust trades | Volatility is sampled at most once a minute, from the price move since the last sample, not per trade. |
-| Being locked in | Withdrawals are pro-rata in kind and are never blocked, not even by the price guard. |
+| Jumping in for a fee payout and straight out again | Fees vest over 7 days from entry. Leaving early leaves the locked part to the LPs who stay. Migrating or transferring shares carries the clock, so neither is a way round it. |
+| A curator paying themselves without results | The performance fee is a share of alpha over simply holding, above a high-water mark, fixed when the strategy is listed and capped at 20%. No alpha, no fee; the same ground is never paid twice. |
+| A rule that parks a strategy away from the price, or flips it between lopsided ranges | Every range, whether a rule or a signer chose it, must hold the TWAP at least a quarter of its width from either edge. The public can list only with rule contracts governance has approved. |
+| Moving value between two pools that disagree on the price | Each pool is checked against its own history, and the two pools' TWAPs are checked against each other. If they differ by more than the guard band, no migration or sleeve moves between them. |
+| Erasing a bad interval from a strategy's record | Performance is always measured from the last priced snapshot, so an unpriced checkpoint cannot drop a loss. Scores are built from the position as it stands at the TWAP, so the spot price at checkpoint time does not enter them. |
+| A sleeve nobody agreed to, or one that never comes back | A strategy can use a sleeve only on terms set before it had any LPs: at most 20% of its funds, a time limit and a stop-loss, after which anyone can recall it. The stop-loss follows the sleeve's size as LPs come and go. One sleeve at a time, never nested. |
+| A sleeve dipping into another strategy for its fees and leaving | A manager can recall a sleeve only after it has been out for one cooldown (4 hours). |
+| Filling every strategy slot, then taking the bonds back | Retiring delists the strategy: its slot is free again and it has no curator from then on. LPs still in it can withdraw or migrate out. |
+| Being locked in | Withdrawals are pro-rata in kind and are never blocked, not even by the price guard or by a sleeve being out: a leaving LP's part of the sleeve comes out with them. |
 | A quote that differs from execution | Previews run the vault's own code and roll it back. |
 
 ### Independent review
 
-A separate review pass attacked the contracts and produced six working exploits, one of them critical (unlimited shares for 2 wei, through an unchecked number conversion in `deposit`). All six are fixed, and each exploit now lives in `contracts/test/Audit.t.sol` as a test that replays the attack and checks that it fails. This was an automated adversarial review, not a professional audit.
+Two separate review passes attacked the contracts and wrote working exploits. All of them are fixed, and each exploit now lives in the test suite as a test that replays the attack and checks that it fails.
+
+| Round | Found | Worst of them | Regression tests |
+|---|---|---|---|
+| 1 | 6 | Critical: unlimited shares for 2 wei, through an unchecked number conversion in `deposit` | `contracts/test/Audit.t.sol` |
+| 2 (vesting, performance fees, registry, sleeve, dynamic fees) | 6 | High: a sleeve sent into a pool with a different price lost LP funds to the target's owner | `contracts/test/Audit2.t.sol` |
+
+These were automated adversarial reviews, not a professional audit. The second round also listed suspicions it could not prove; the ones that still apply are under Known limits. The fixes for round 2 have not themselves been reviewed again.
 
 ### Known limits
 
@@ -242,47 +257,99 @@ These are real and we would rather state them than have a reader find them:
 - **Thin pools are weakly anchored.** The price guard compares the pool with its own recent history. In a pool with very little liquidity, moving both is cheap. Depositors should set `minShares` from a price they trust, which the lens preview makes easy; a second check against an external price feed is a natural addition.
 - **A strategy alone in its pool can't re-centre once it is out of range.** There is no price to re-centre on, so the vault leaves the position where it is until the price returns or other liquidity arrives. Pools are meant to hold several strategies.
 - **The statistics are a guide, not a guarantee.** The 5% false-switch rate assumes independent, roughly normal intervals and a single look at the data. Real markets are messier.
-- **The owner is trusted** to list strategies and set the guard parameters. In production that key should be a timelocked multisig.
+- **Room for 16 strategies.** Scoring loops over every strategy, so the vault caps them at 16 (8 per pool). A slot comes back when a strategy is retired or delisted.
+- **A rule contract is code someone else wrote.** The vault checks every range a rule returns, and only approved rules can be listed by the public, but a rule with hidden state can still change its answer between rebalances inside what the vault allows.
+- **Vesting age can be banked.** The vesting clock is a share-weighted average, so a small stake held for a long time makes a later top-up look older than it is. Suspected by the review, not exploited; the gain is one early exit.
+- **Volatility can be nudged.** Someone willing to pay swap fees for a round trip inside one minute can raise the measured volatility, and with it a dynamic pool's fee, for a while.
+- **Slashing is a governance decision.** The contracts enforce the rules above automatically. Taking a manager's bond for misconduct is a judgement made by the registry's owner, not by code.
+- **A sleeve can be stuck out while prices are unsettled.** Recalling it is a migration, so it waits for the price guard like any other. LPs are not stuck: they can withdraw throughout.
+- **The owner is trusted** to approve pools, list house strategies and set the guard parameters. In production that key should be a timelocked multisig.
 - **Not audited.** The contracts have unit, fuzz and regression tests, and one automated adversarial review. They have not had a professional audit.
+
+## Live on Unichain Sepolia
+
+OmegaFI is deployed on Unichain Sepolia (chain ID 1301), from block 69504545. These are test contracts with test tokens; nothing here has real value.
+
+| Contract | Address | What it is |
+|---|---|---|
+| CuratorHook | [`0xCeF26bA42B6f816197933680fff1b878E09f5860`](https://unichain-sepolia.blockscout.com/address/0xCeF26bA42B6f816197933680fff1b878E09f5860) | The hook: liquidity gate, donation block, oracle, time in range, volume map |
+| OmegaVault | [`0xe08e41B19106ff0Ae677baC1F93b3C6941318F53`](https://unichain-sepolia.blockscout.com/address/0xe08e41B19106ff0Ae677baC1F93b3C6941318F53) | Holds the funds; LP shares. **Approve tokens to this address** |
+| CuratorAutopilot | [`0x658Affc86a876e41B71e71925979b5712060092A`](https://unichain-sepolia.blockscout.com/address/0x658Affc86a876e41B71e71925979b5712060092A) | Scoring, auto-follow, signed ranges, timelocks, performance fees |
+| OmegaLens | [`0x6F809824d300409d2B17D668a4ef0Ff69Aa46864`](https://unichain-sepolia.blockscout.com/address/0x6F809824d300409d2B17D668a4ef0Ff69Aa46864) | Read-only views and exact previews |
+| ManagerRegistry | [`0xAD759bE50A11Bd24F3A2be364782bC2F891a9702`](https://unichain-sepolia.blockscout.com/address/0xAD759bE50A11Bd24F3A2be364782bC2F891a9702) | Owns the vault; managers list strategies here |
+| StaticWidthPolicy | [`0x3135Ee6298b7c0af63149D0aEFbC56EAfF7b7B34`](https://unichain-sepolia.blockscout.com/address/0x3135Ee6298b7c0af63149D0aEFbC56EAfF7b7B34) | Rule for Wide, Tight and AI Pilot |
+| VolatilityPolicy | [`0x476B51428b7E640091C1a74E988DC562aa5759a7`](https://unichain-sepolia.blockscout.com/address/0x476B51428b7E640091C1a74E988DC562aa5759a7) | Rule for Adaptive |
+| VolumeSeekerPolicy | [`0xFcB5f44428A969582bb05F49630eFa0c37b79aA2`](https://unichain-sepolia.blockscout.com/address/0xFcB5f44428A969582bb05F49630eFa0c37b79aA2) | Rule for Volume Seeker |
+| FullRangePolicy | [`0xbe47011f62eb9b884e961f31475127c3A837AC62`](https://unichain-sepolia.blockscout.com/address/0xbe47011f62eb9b884e961f31475127c3A837AC62) | Deployed; no listed strategy uses it |
+| mWETH | [`0x7A93F3c00d3e47ba99CF437EF45946676f090829`](https://unichain-sepolia.blockscout.com/address/0x7A93F3c00d3e47ba99CF437EF45946676f090829) | Test token, 18 decimals, public `mint` |
+| mUSDC | [`0x72fe9FA76D7080e3f269571681e979B0Cd951585`](https://unichain-sepolia.blockscout.com/address/0x72fe9FA76D7080e3f269571681e979B0Cd951585) | Test token, 6 decimals, public `mint` |
+| DemoSwapper | [`0x550A3dBA35A7F480fc3eE68d670Bc697E11a5Eea`](https://unichain-sepolia.blockscout.com/address/0x550A3dBA35A7F480fc3eE68d670Bc697E11a5Eea) | Simple swapper for demo volume |
+| Uniswap v4 PoolManager | [`0x00B036B58a818B1BC34d502D3fE730Db729e62AC`](https://unichain-sepolia.blockscout.com/address/0x00B036B58a818B1BC34d502D3fE730Db729e62AC) | Uniswap's own deployment |
+
+| Pool | Fee | Tick spacing | Pool ID |
+|---|---|---|---|
+| A | 0.30% | 60 | `0xb433685fdc6ea6570c4c564f09a96fae174939ec68878395fa849004de98e735` |
+| B | 0.05% | 10 | `0x99ca11fb4ce7f92afadb8575e6292eb1095a9c5cc978bbc959c7acc6fa2612bb` |
+
+| Strategy | ID | Pool | Rule | Performance fee |
+|---|---|---|---|---|
+| Wide | 1 | A | Fixed width, ±3,000 ticks | none |
+| Tight | 2 | A | Fixed width, ±600 ticks | none |
+| Adaptive | 3 | B | Volatility-adjusted, ±600 to ±4,000 ticks | 10% of new alpha |
+| AI Pilot | 4 | B | Signed ranges, ±400 ticks fallback; may use a sleeve of up to 20% | 10% of new alpha |
+| Volume Seeker | 5 | A | 10 bands, placed by the hook's volume map | 10% of new alpha |
+
+Scorecard checkpoints are 5 minutes apart on this deployment. The same addresses are in `contracts/deployments/1301.json`, and the web app, SDK and API read them from `@omegafi/shared`.
+
+**Not deployed here:** the v3 importer and the Reactive Network contracts. Without the Reactive contracts nothing rebalances or checkpoints by itself: run `contracts/script/02_Churn.s.sol`, or the API's keeper loop, to keep the scores moving. The contracts' source is not yet verified on the block explorer.
+
+**Try it:** `pnpm dev`, connect a wallet on Unichain Sepolia, press **Faucet** for 1 mWETH + 5,000 mUSDC, and deposit. Or mint from the command line:
+
+```
+cast send 0x7A93F3c00d3e47ba99CF437EF45946676f090829 "mint(address,uint256)" <your wallet> 1000000000000000000 --rpc-url https://sepolia.unichain.org --private-key <key>   # 1 mWETH
+cast send 0x72fe9FA76D7080e3f269571681e979B0Cd951585 "mint(address,uint256)" <your wallet> 5000000000 --rpc-url https://sepolia.unichain.org --private-key <key>            # 5,000 mUSDC
+```
 
 ## Status
 
-| Part | Status |
+Everything below is built. "Tested" says how far each part has been exercised. The core contracts are live on Unichain Sepolia (see above).
+
+| Part | Tested |
 |---|---|
-| CuratorHook: liquidity gate, donation block, TWAP and volatility oracle, time in range | Built |
-| OmegaVault: deposits, withdrawals, ERC-6909 shares, zero-transfer migration | Built |
-| Migration priced at the worse of spot and TWAP, with the pool fee on the mismatched part | Built |
-| Rebalancing: rule-based and manager-signed, range validation, cooldown, bounded swap | Built |
-| Three rule strategies: full range, fixed width, volatility-adjusted | Built |
-| 2-day timelock on strategy changes | Built |
-| Proof of Alpha scorecards (alpha versus holding, fee APR, time in range) | Built |
-| Evidence-based auto-follow with a per-user loss limit | Built |
-| OmegaLens: leaderboard, positions, market, exact previews, `wouldAccept` | Built |
-| Volume map in the hook, and the Volume Seeker strategy | Built |
-| v3 position import (`V3Importer`) | Built; tested against a stand-in for v3's position manager, not a live v3 deployment |
-| Reactive Network automation (`OmegaReactive`, `OmegaKeeper`) | Built; tested locally with real OmegaFI event logs, not yet run on Reactive's network |
-| Fixes for all six findings of the independent review | Built, with a regression test for each |
-| Open manager registration with bonds, performance fees | Planned |
-| Fee vesting | Planned |
-| Dynamic fees | Planned |
-| Scout sleeve | Planned |
-| Manager SDK, relayer, webhooks, API | Planned |
-| Web app | In progress (currently on mock data) |
+| CuratorHook: liquidity gate, donation block, TWAP and volatility oracle, time in range, volume map, dynamic fees | Contract tests |
+| OmegaVault: deposits, withdrawals, ERC-6909 shares, zero-transfer migration with mismatch pricing | Contract tests, fuzz tests |
+| Rebalancing: rule-based and manager-signed, range validation, cooldown, bounded swap | Contract tests |
+| Rule strategies: full range, fixed width, volatility-adjusted, Volume Seeker | Contract tests |
+| Proof of Alpha scorecards, evidence-based auto-follow with a per-user loss limit | Contract tests |
+| Timelocks on policy and signer changes | Contract tests |
+| OmegaLens: leaderboard, positions, market, exact previews, `wouldAccept` | Contract tests; previews also checked end to end on a local chain |
+| Fee vesting | Contract tests |
+| ManagerRegistry: open listing with bonds; performance fees on alpha | Contract tests |
+| Scout sleeve | Contract tests, fuzz test |
+| v3 position import (`V3Importer`) | Against a stand-in for v3's position manager, not a live v3 deployment |
+| Reactive Network automation (`OmegaReactive`, `OmegaKeeper`) | Locally, with real OmegaFI event logs; not yet run on Reactive's network |
+| Manager SDK (`@omegafi/sdk`) | Unit tests, plus an end-to-end run on a local chain |
+| API: relayer, webhooks, read endpoints, keeper loop (`@omegafi/api`) | Unit tests, plus an end-to-end run on a local chain (deposit, signed range, relay, webhook) |
+| Deploy script | Run against a local chain and against Unichain Sepolia |
+| Web app | Wired to the contracts: reads, faucet, deposit, withdraw, migrate, autopilot rules and activity. Its chain layer is checked end to end on a local chain (`pnpm --filter web smoke:live`); the screens themselves have been built but not click-tested in a browser against a deployment. It shows all five strategies and reads the Unichain Sepolia deployment. Sleeves, performance fees and manager listing have no screens yet. |
 
 ## Repository
 
 ```
 contracts/          Solidity (Foundry)
-  src/CuratorHook.sol        the hook: gate, oracle, time in range
-  src/OmegaVault.sol         funds, shares, migrate, rebalance
-  src/CuratorAutopilot.sol   checkpoints, Proof of Alpha, auto-follow, signed ranges, timelock
+  src/CuratorHook.sol        the hook: gate, oracle, time in range, volume map, dynamic fees
+  src/OmegaVault.sol         funds, shares, migrate, rebalance, vesting, sleeves
+  src/libraries/VaultLogic.sol   the vault's logic, as a library
+  src/CuratorAutopilot.sol   checkpoints, Proof of Alpha, performance fees, auto-follow, signed instructions, timelocks
+  src/ManagerRegistry.sol    listing strategies, bonds
   src/OmegaLens.sol          read-only views and previews
   src/policies/              rule strategies, including Volume Seeker
   src/periphery/             V3Importer
   src/reactive/              Reactive Network automation
-  test/OmegaFI.t.sol         the main test suite
-  test/Audit.t.sol           regression tests for the independent review's findings
+  test/                      contract tests; Audit.t.sol replays the independent review's exploits
   script/                    deploy and demo scripts
+packages/sdk/       @omegafi/sdk: what a manager's bot imports
+apps/api/           @omegafi/api: relayer, webhooks, read API, keeper
 apps/web/           Next.js app
 packages/shared/    ABIs and types generated from the contracts
 ```
@@ -291,6 +358,14 @@ Run the contract tests:
 
 ```
 cd contracts && forge test
+```
+
+Run everything end to end on a local chain:
+
+```
+anvil                                   # terminal 1
+pnpm deploy:local                       # deploys and seeds OmegaFI
+pnpm --filter @omegafi/api e2e:local    # deposit, signed range, relayer, webhook
 ```
 
 ## Glossary

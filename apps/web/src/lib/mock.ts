@@ -98,6 +98,23 @@ export const STRATEGIES: Strategy[] = [
       etaSeconds: 4 * 60 + 37,
     },
   },
+  {
+    id: "volume-seeker",
+    name: "Volume Seeker",
+    tagline: "Goes where fees per dollar are highest",
+    policy: "VolumeSeeker",
+    policyLabel: "VolumeSeekerPolicy · 10 bands, by the hook's volume map",
+    pool: POOL_A,
+    rangeLower: 3310,
+    rangeUpper: 3515,
+    scorecard: { feeApr: 12.3, timeInRange: 84, volTicks: 58, window: "7d", block: BLOCK },
+    tvlUsd: 120_480,
+    sharePrice: 1.0112,
+    curator: "0xC0a7e5D1b2F3A4c5E6d7F8091a2B3c4D5e6F7a81",
+    asset: "glass-pyramid",
+    accent: ["#5eead4", "#0f3d5c"],
+    history: [9.8, 10.6, 11.9, 11.2, 12.4, 13.0, 11.7, 12.2, 12.9, 11.8, 12.6, 13.1, 12.0, 12.3],
+  },
 ];
 
 export const strategyById = (id: StrategyId) => STRATEGIES.find((s) => s.id === id)!;

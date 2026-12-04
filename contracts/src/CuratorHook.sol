@@ -6,6 +6,7 @@ import {BaseHook} from "@openzeppelin/uniswap-hooks/src/base/BaseHook.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {LPFeeLibrary} from "@uniswap/v4-core/src/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
@@ -20,6 +21,8 @@ import {TickOracle} from "./libraries/TickOracle.sol";
 ///  - Measure: after every swap it feeds its own TWAP + volatility oracle, updates each strategy's
 ///             time-in-range, and adds the swap to the pool's volume map (how much traded at each price band).
 ///             Nobody reports these numbers; they come from the swaps themselves.
+///  - Price:   in a pool created with a dynamic fee, the swap fee follows the measured volatility: cheap when the
+///             market is calm, dearer when it is moving and LPs are losing more to arbitrage.
 /// Funds, shares, migration and rebalancing live in OmegaVault.
 contract CuratorHook is BaseHook {
     using StateLibrary for IPoolManager;
@@ -27,6 +30,11 @@ contract CuratorHook is BaseHook {
 
     uint32 public constant ORACLE_MIN_INTERVAL = 60;
     uint256 public constant MAX_STRATEGIES_PER_POOL = 8; // bounds the afterSwap loop
+    /// @notice Dynamic-fee pools: fee = MIN_DYNAMIC_FEE + volatility (ticks per oracle snapshot) * FEE_PER_VOL_TICK,
+    /// capped at MAX_DYNAMIC_FEE. In hundredths of a basis point: 500 = 0.05%, 10_000 = 1%.
+    uint24 public constant MIN_DYNAMIC_FEE = 500;
+    uint24 public constant MAX_DYNAMIC_FEE = 10_000;
+    uint24 public constant FEE_PER_VOL_TICK = 50;
     /// @notice The volume map is kept per day; readers add today's and yesterday's, so they always see 24-48h.
     uint32 public constant VOLUME_EPOCH = 1 days;
 
@@ -83,6 +91,7 @@ contract CuratorHook is BaseHook {
 
     function _afterInitialize(address, PoolKey calldata key, uint160, int24 tick) internal override returns (bytes4) {
         _oracles[key.toId()].initialize(tick);
+        if (LPFeeLibrary.isDynamicFee(key.fee)) poolManager.updateDynamicLPFee(key, MIN_DYNAMIC_FEE);
         return this.afterInitialize.selector;
     }
 
@@ -115,7 +124,7 @@ contract CuratorHook is BaseHook {
         PoolId poolId = key.toId();
         TickOracle.State storage o = _oracles[poolId];
         int24 prevTick = o.lastTick;
-        (, int24 tick,,) = poolManager.getSlot0(poolId);
+        (, int24 tick,, uint24 lpFee) = poolManager.getSlot0(poolId);
 
         // volume map: credit the swap's token1 leg to the band halfway between where it started and ended
         {
@@ -143,6 +152,12 @@ contract CuratorHook is BaseHook {
             }
         }
         o.update(tick, ORACLE_MIN_INTERVAL);
+        // dynamic fee: follows volatility, which is re-sampled at most once per oracle snapshot, so this
+        // writes at most that often. The fee applies from the next swap on.
+        if (LPFeeLibrary.isDynamicFee(key.fee)) {
+            uint24 fee = dynamicFee(o.volTicks());
+            if (fee != lpFee) poolManager.updateDynamicLPFee(key, fee);
+        }
         return (this.afterSwap.selector, 0);
     }
 
@@ -168,6 +183,20 @@ contract CuratorHook is BaseHook {
         k.sinceTs = t;
     }
 
+    /// @notice Stop tracking a delisted strategy and free its slot in the pool.
+    function untrack(uint256 id, PoolId poolId) external {
+        if (msg.sender != vault) revert NotVault();
+        uint256[] storage ids = _poolStrategies[poolId];
+        for (uint256 i; i < ids.length; ++i) {
+            if (ids[i] == id) {
+                ids[i] = ids[ids.length - 1];
+                ids.pop();
+                break;
+            }
+        }
+        delete _trackers[id];
+    }
+
     // ================================================================ views
 
     /// @notice Oracle state: the tick prevailing since the last swap, volatility, and the TWAP over `window`.
@@ -185,6 +214,12 @@ contract CuratorHook is BaseHook {
         inRangeSecs = k.inRangeSecs;
         if (last >= k.tickLower && last < k.tickUpper) inRangeSecs += t - k.sinceTs;
         trackedSecs = t - k.createdTs;
+    }
+
+    /// @notice The swap fee a dynamic-fee pool charges at a given volatility.
+    function dynamicFee(uint32 volTicks) public pure returns (uint24) {
+        uint256 fee = uint256(MIN_DYNAMIC_FEE) + uint256(volTicks) * FEE_PER_VOL_TICK;
+        return fee > MAX_DYNAMIC_FEE ? MAX_DYNAMIC_FEE : uint24(fee);
     }
 
     /// @notice The volume map: token1 traded in each of `count` consecutive price bands starting at `firstBand`,

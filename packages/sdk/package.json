@@ -1,0 +1,25 @@
+{
+  "name": "@omegafi/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript SDK for OmegaFI strategy managers and LPs: reads, previews, signed ranges, events",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "example:bot": "tsx examples/manager-bot.ts"
+  },
+  "dependencies": {
+    "@omegafi/shared": "workspace:*",
+    "viem": "^2.58.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

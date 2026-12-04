@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {OmegaVault} from "../OmegaVault.sol";
+import {OmegaTypes} from "../OmegaTypes.sol";
 
 /// @notice The parts of Uniswap v3's NonfungiblePositionManager the importer uses.
 interface IV3PositionManager {
@@ -100,7 +101,7 @@ contract V3Importer {
     ) external returns (uint256 shares, uint256 refund0, uint256 refund1) {
         if (positionManager.ownerOf(tokenId) != msg.sender) revert NotPositionOwner();
         (,, address token0, address token1,,,, uint128 liquidity,,,,) = positionManager.positions(tokenId);
-        OmegaVault.Strategy memory s = vault.getStrategy(strategyId);
+        OmegaTypes.Strategy memory s = vault.getStrategy(strategyId);
         if (token0 != Currency.unwrap(s.key.currency0) || token1 != Currency.unwrap(s.key.currency1)) {
             revert PairMismatch();
         }

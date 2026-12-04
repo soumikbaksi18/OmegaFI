@@ -6,6 +6,7 @@ import {IReactive} from "reactive-lib/interfaces/IReactive.sol";
 
 import {OmegaFixture} from "./utils/OmegaFixture.sol";
 import {OmegaVault} from "../src/OmegaVault.sol";
+import {OmegaTypes} from "../src/OmegaTypes.sol";
 import {OmegaKeeper} from "../src/reactive/OmegaKeeper.sol";
 import {OmegaReactive} from "../src/reactive/OmegaReactive.sol";
 
@@ -104,7 +105,7 @@ contract ReactiveTest is OmegaFixture {
         Vm.Log[] memory keeperLogs;
         (delivered, keeperLogs) = _tickAndDeliver(TEND_CRON);
         assertEq(delivered, 1);
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         assertLt(s.tickLower, oldLower);
         assertTrue(_tick(keyA) >= s.tickLower && _tick(keyA) < s.tickUpper, "back in range");
 

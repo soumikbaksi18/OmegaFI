@@ -1,9 +1,9 @@
 // Front-end mirrors of the CuratorHook's on-chain data (Execution.MD §3.2).
 // Mock data uses these shapes today; the wagmi reads will return the same shapes later.
 
-export type StrategyId = "wide" | "tight" | "adaptive" | "ai-pilot";
+export type StrategyId = "wide" | "tight" | "adaptive" | "ai-pilot" | "volume-seeker";
 
-export type PolicyKind = "StaticWidth" | "Volatility" | "AgentSignal";
+export type PolicyKind = "StaticWidth" | "Volatility" | "AgentSignal" | "VolumeSeeker";
 
 export type AssetName =
   | "glass-disc"
@@ -23,6 +23,8 @@ export interface Pool {
 /** Mirrors `strategyScore(id, window)`, already converted from bps to percent. */
 export interface Scorecard {
   feeApr: number; // % per year, from fees actually earned in-hook
+  /** Proof of Alpha: % one share gained (or lost) against just holding its tokens, over `window`. Live only. */
+  alpha?: number;
   timeInRange: number; // % of tracked seconds the price sat inside the range
   volTicks: number; // EWMA of |Δtick| per swap
   window: string; // "7d" in demo; live: the measured checkpoint window, e.g. "6h"

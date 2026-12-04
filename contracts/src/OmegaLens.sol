@@ -8,6 +8,7 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 
 import {CuratorHook} from "./CuratorHook.sol";
 import {OmegaVault} from "./OmegaVault.sol";
+import {OmegaTypes} from "./OmegaTypes.sol";
 import {CuratorAutopilot, Scorecard} from "./CuratorAutopilot.sol";
 import {RangeContext} from "./interfaces/IRangePolicy.sol";
 
@@ -43,6 +44,10 @@ contract OmegaLens {
         address pendingSigner; // a signer change waiting in the timelock, if any
         uint64 signerEta;
         uint32 lastRebalance;
+        uint16 perfFeeBps; // the curator's share of new alpha
+        uint16 sleeveLimitBps; // most of the strategy its sleeve may hold (0 = it never uses one)
+        uint256 sleeveTarget; // where the sleeve is now, if one is out
+        uint256 sleeveValue1; // and what it is worth, in token1
         Scorecard score;
     }
 
@@ -82,7 +87,7 @@ contract OmegaLens {
     }
 
     function strategy(uint256 id) public view returns (StrategyView memory v) {
-        OmegaVault.Strategy memory s = vault.getStrategy(id);
+        OmegaTypes.Strategy memory s = vault.getStrategy(id);
         v.id = id;
         v.poolId = s.key.toId();
         v.currency0 = address(uint160(s.key.currency0.toId()));
@@ -100,6 +105,12 @@ contract OmegaLens {
         (, v.upgradeEta,) = autopilot.pendingUpgrade(id);
         (v.pendingSigner, v.signerEta) = autopilot.pendingSigner(id);
         v.lastRebalance = s.lastRebalance;
+        v.perfFeeBps = autopilot.perfFeeBps(id);
+        {
+            (uint256 target, uint256 held,,,, uint16 limitBps,) = vault.sleeves(id);
+            v.sleeveLimitBps = limitBps;
+            if (held != 0) (v.sleeveTarget, v.sleeveValue1) = (target, vault.sleeveValue(id));
+        }
         v.score = autopilot.scorecard(id);
     }
 
@@ -136,7 +147,7 @@ contract OmegaLens {
 
     /// @notice The range a strategy's policy would choose right now (what `rebalance()` would apply).
     function targetRange(uint256 id) external view returns (int24, int24) {
-        OmegaVault.Strategy memory s = vault.getStrategy(id);
+        OmegaTypes.Strategy memory s = vault.getStrategy(id);
         MarketView memory m = market(s.key.toId());
         return s.policy.computeRange(
             RangeContext({twapTick: m.twapTick, spotTick: m.tick, volTicks: m.volTicks, tickSpacing: s.key.tickSpacing}),
@@ -152,14 +163,14 @@ contract OmegaLens {
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
         return abi.decode(
-            _quote(OmegaVault.Op.Deposit, abi.encode(id, msg.sender, amount0Max, amount1Max)),
+            _quote(OmegaTypes.Op.Deposit, abi.encode(id, msg.sender, amount0Max, amount1Max)),
             (uint256, uint256, uint256)
         );
     }
 
     /// @notice Tokens `user` would receive for burning `shares`.
     function previewWithdraw(uint256 id, address user, uint256 shares) external returns (uint256 amount0, uint256 amount1) {
-        return abi.decode(_quote(OmegaVault.Op.Withdraw, abi.encode(id, user, shares, user)), (uint256, uint256));
+        return abi.decode(_quote(OmegaTypes.Op.Withdraw, abi.encode(id, user, shares, user)), (uint256, uint256));
     }
 
     /// @notice Shares of `toId` that `user` would receive for migrating `shares` of `fromId`.
@@ -167,28 +178,28 @@ contract OmegaLens {
         external
         returns (uint256 sharesOut)
     {
-        return abi.decode(_quote(OmegaVault.Op.Migrate, abi.encode(fromId, toId, user, shares)), (uint256));
+        return abi.decode(_quote(OmegaTypes.Op.Migrate, abi.encode(fromId, toId, user, shares)), (uint256));
     }
 
     /// @notice Dry run for managers: would the vault accept this signed range right now?
     /// @return ok true if `rebalanceWithSignal` would go through (given a valid signature)
     /// @return reason the vault's revert data when it would not (BadRange, PriceGuard, RebalanceCooldown, ...)
     function wouldAccept(uint256 id, int24 tickLower, int24 tickUpper) external returns (bool ok, bytes memory reason) {
-        (ok, reason) = _simulate(OmegaVault.Op.Rebalance, abi.encode(id, tickLower, tickUpper, true));
+        (ok, reason) = _simulate(OmegaTypes.Op.Rebalance, abi.encode(id, tickLower, tickUpper, true));
         if (ok) reason = "";
     }
 
     /// @notice Dry run of a policy rebalance. It does not check who may call `rebalance` (the curator at any
     /// time, anyone once the TWAP has left the range).
     function wouldRebalance(uint256 id) external returns (bool ok, bytes memory reason) {
-        (ok, reason) = _simulate(OmegaVault.Op.Rebalance, abi.encode(id, int24(0), int24(0), false));
+        (ok, reason) = _simulate(OmegaTypes.Op.Rebalance, abi.encode(id, int24(0), int24(0), false));
         if (ok) reason = "";
     }
 
     // ---------------------------------------------------------------- internals
 
     /// @dev Result of a simulated operation; bubbles the vault's revert if the operation itself would fail.
-    function _quote(OmegaVault.Op op, bytes memory args) internal returns (bytes memory result) {
+    function _quote(OmegaTypes.Op op, bytes memory args) internal returns (bytes memory result) {
         bool ok;
         (ok, result) = _simulate(op, args);
         if (!ok) {
@@ -200,10 +211,10 @@ contract OmegaLens {
 
     /// @return ok whether the operation would succeed
     /// @return data its return data if so, the revert data otherwise
-    function _simulate(OmegaVault.Op op, bytes memory args) internal returns (bool ok, bytes memory data) {
+    function _simulate(OmegaTypes.Op op, bytes memory args) internal returns (bool ok, bytes memory data) {
         try vault.simulate(op, args) {}
         catch (bytes memory err) {
-            if (err.length >= 4 && bytes4(err) == OmegaVault.Simulated.selector) {
+            if (err.length >= 4 && bytes4(err) == OmegaTypes.Simulated.selector) {
                 assembly {
                     // drop the 4-byte selector in place
                     let len := mload(err)

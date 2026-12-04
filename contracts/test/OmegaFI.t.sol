@@ -21,6 +21,7 @@ import {EasyPosm} from "./utils/libraries/EasyPosm.sol";
 
 import {CuratorHook} from "../src/CuratorHook.sol";
 import {OmegaVault} from "../src/OmegaVault.sol";
+import {OmegaTypes} from "../src/OmegaTypes.sol";
 import {CuratorAutopilot, Scorecard} from "../src/CuratorAutopilot.sol";
 import {OmegaLens} from "../src/OmegaLens.sol";
 import {IRangePolicy} from "../src/interfaces/IRangePolicy.sol";
@@ -194,8 +195,8 @@ contract OmegaFITest is BaseTest {
     // ------------------------------------------------------------------ setup / gate
 
     function test_strategiesListedWithPolicyRanges() public view {
-        OmegaVault.Strategy memory w = vault.getStrategy(wide);
-        OmegaVault.Strategy memory t = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory w = vault.getStrategy(wide);
+        OmegaTypes.Strategy memory t = vault.getStrategy(tight);
         assertEq(w.tickLower, -6000);
         assertEq(w.tickUpper, 6060);
         assertEq(t.tickLower, -600);
@@ -219,17 +220,17 @@ contract OmegaFITest is BaseTest {
     }
 
     function test_privilegedEntryPoints() public {
-        vm.expectRevert(OmegaVault.NotAutopilot.selector);
+        vm.expectRevert(OmegaTypes.NotAutopilot.selector);
         vault.rebalanceTo(tight, -120, 120);
-        vm.expectRevert(OmegaVault.NotAutopilot.selector);
+        vm.expectRevert(OmegaTypes.NotAutopilot.selector);
         vault.migrateFor(alice, wide, tight, 1, 0);
-        vm.expectRevert(OmegaVault.AutopilotAlreadySet.selector);
+        vm.expectRevert(OmegaTypes.AutopilotAlreadySet.selector);
         vault.setAutopilot(address(1));
         vm.expectRevert(CuratorHook.VaultAlreadySet.selector);
         hook.setVault(address(1));
         vm.expectRevert(CuratorHook.NotVault.selector);
         hook.track(tight, keyA.toId(), -60, 60);
-        vm.expectRevert(OmegaVault.NotPoolManager.selector);
+        vm.expectRevert(OmegaTypes.NotPoolManager.selector);
         vault.unlockCallback("");
     }
 
@@ -238,7 +239,7 @@ contract OmegaFITest is BaseTest {
     function test_onlyTheCuratorSeedsAStrategy() public {
         // an empty pool's price can be set by anyone for free, so a stranger may not be the first one in
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.NotSeeded.selector);
+        vm.expectRevert(OmegaTypes.NotSeeded.selector);
         vault.deposit(tight, 100 ether, 100 ether, 0);
 
         (uint256 seed,,) = vault.deposit(tight, 1 ether, 1 ether, 0); // this contract is the curator
@@ -257,7 +258,7 @@ contract OmegaFITest is BaseTest {
         _swap(keyA, false, 60 ether); // spot is now more than 1% from the TWAP
         int24 spot = _tick(keyA);
         vm.prank(bob);
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.PriceGuard.selector, spot, int24(0)));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.PriceGuard.selector, spot, int24(0)));
         vault.deposit(tight, 10 ether, 10 ether, 0);
         _warp(31 minutes);
         vm.prank(bob);
@@ -296,7 +297,7 @@ contract OmegaFITest is BaseTest {
     function test_withdrawSlippageReverts() public {
         uint256 shares = _deposit(alice, wide, 10 ether);
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.Slippage.selector);
+        vm.expectRevert(OmegaTypes.Slippage.selector);
         vault.withdraw(wide, shares, 100 ether, 0, alice);
     }
 
@@ -315,7 +316,7 @@ contract OmegaFITest is BaseTest {
         _deposit(alice, tight, 100 ether);
         _churn(keyA, 5, 5 ether);
         vault.poke(tight);
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         assertGt(s.idle0, 0);
         assertGt(s.idle1, 0);
         assertGt(s.acc0, 0);
@@ -359,7 +360,7 @@ contract OmegaFITest is BaseTest {
         uint256 valueBefore = _valueOf(alice, tight);
         uint256 shares = vault.balanceOf(alice, tight);
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.NotSeeded.selector); // nobody migrates into a strategy without deposits
+        vm.expectRevert(OmegaTypes.NotSeeded.selector); // nobody migrates into a strategy without deposits
         vault.migrate(tight, full, shares, 1);
 
         _deposit(bob, full, 100 ether); // pool B: 0.05% fee, another pool of the same pair
@@ -374,7 +375,7 @@ contract OmegaFITest is BaseTest {
         _deposit(bob, tight, 100 ether);
         uint256 shares = vault.balanceOf(alice, wide);
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.Slippage.selector);
+        vm.expectRevert(OmegaTypes.Slippage.selector);
         vault.migrate(wide, tight, shares, type(uint256).max);
     }
 
@@ -491,7 +492,7 @@ contract OmegaFITest is BaseTest {
         assertGt(spot, 100);
         uint256 shares = vault.balanceOf(alice, tight);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.PriceGuard.selector, spot, int24(0)));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.PriceGuard.selector, spot, int24(0)));
         vault.migrate(tight, wide, shares, 1);
     }
 
@@ -593,16 +594,16 @@ contract OmegaFITest is BaseTest {
 
         // one block out of range is not enough: the TWAP has not left the range, so outsiders may not rebalance
         vm.prank(bob);
-        vm.expectRevert(OmegaVault.InRange.selector);
+        vm.expectRevert(OmegaTypes.InRange.selector);
         vault.rebalance(tight);
         // and the curator is stopped by the price guard
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.PriceGuard.selector, spot, int24(0)));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.PriceGuard.selector, spot, int24(0)));
         vault.rebalance(tight);
 
         _warp(31 minutes);
         vm.prank(bob); // anyone, now that the TWAP itself is out of range
         vault.rebalance(tight);
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         assertLe(s.tickLower, spot);
         assertGt(s.tickUpper, spot);
         assertGt(s.liquidity, 0);
@@ -613,14 +614,14 @@ contract OmegaFITest is BaseTest {
     function test_rebalanceInRangeOnlyCuratorAndCooldown() public {
         _deposit(alice, tight, 100 ether);
         vm.prank(bob);
-        vm.expectRevert(OmegaVault.InRange.selector);
+        vm.expectRevert(OmegaTypes.InRange.selector);
         vault.rebalance(tight);
         vault.rebalance(tight); // curator (this) may
 
-        vm.expectRevert(OmegaVault.RebalanceCooldown.selector);
+        vm.expectRevert(OmegaTypes.RebalanceCooldown.selector);
         vault.rebalance(tight); // but not again right away
         _warp(1 hours);
-        vm.expectRevert(OmegaVault.RebalanceCooldown.selector);
+        vm.expectRevert(OmegaTypes.RebalanceCooldown.selector);
         vault.rebalance(tight);
         _warp(3 hours);
         vault.rebalance(tight);
@@ -646,7 +647,7 @@ contract OmegaFITest is BaseTest {
         assertEq(autopilot.scorecard(tight).amount1, 0);
         _warp(31 minutes);
         vault.rebalance(tight);
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         // almost everything is back to work; only swap-fee / impact dust is idle (token1 ~ token0 near tick 0)
         assertLt(uint256(s.idle0) + s.idle1, autopilot.scorecard(tight).tvl1 / 100);
     }
@@ -665,7 +666,7 @@ contract OmegaFITest is BaseTest {
         autopilot.rebalanceWithSignal(tight, -900, 360, deadline, _sign(tight, -900, 360, deadline));
 
         assertEq(_tick(keyA), tickBefore, "price untouched");
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         assertGt(s.liquidity, 0);
         assertGt(uint256(s.idle0) + s.idle1, 0, "the surplus waits as idle instead of being dumped");
         assertApproxEqRel(autopilot.scorecard(tight).tvl1, before, 1e12);
@@ -682,7 +683,7 @@ contract OmegaFITest is BaseTest {
         uint128 liquidity = vault.getStrategy(tight).liquidity;
 
         vm.prank(bob);
-        vm.expectRevert(OmegaVault.PriceUnanchored.selector);
+        vm.expectRevert(OmegaTypes.PriceUnanchored.selector);
         vault.rebalance(tight);
         assertEq(vault.getStrategy(tight).liquidity, liquidity, "the position stays where it was");
 
@@ -714,7 +715,7 @@ contract OmegaFITest is BaseTest {
 
         vm.prank(bob); // any relayer
         autopilot.rebalanceWithSignal(tight, -300, 360, deadline, sig);
-        OmegaVault.Strategy memory s = vault.getStrategy(tight);
+        OmegaTypes.Strategy memory s = vault.getStrategy(tight);
         assertEq(s.tickLower, -300);
         assertEq(s.tickUpper, 360);
 
@@ -753,7 +754,7 @@ contract OmegaFITest is BaseTest {
 
     function _expectBadRange(int24 lo, int24 hi, uint64 deadline) internal {
         bytes memory sig = _sign(tight, lo, hi, deadline);
-        vm.expectRevert(OmegaVault.BadRange.selector);
+        vm.expectRevert(OmegaTypes.BadRange.selector);
         autopilot.rebalanceWithSignal(tight, lo, hi, deadline, sig);
     }
 
@@ -789,7 +790,7 @@ contract OmegaFITest is BaseTest {
         autopilot.rebalanceWithSignal(tight, -300, 360, deadline, _sign(tight, -300, 360, deadline));
 
         bytes memory sig = _sign(tight, -600, 300, deadline);
-        vm.expectRevert(OmegaVault.RebalanceCooldown.selector);
+        vm.expectRevert(OmegaTypes.RebalanceCooldown.selector);
         autopilot.rebalanceWithSignal(tight, -600, 300, deadline, sig);
         _warp(4 hours);
         autopilot.rebalanceWithSignal(tight, -600, 300, deadline, sig);
@@ -980,7 +981,7 @@ contract OmegaFITest is BaseTest {
         _warp(1 hours);
         _swap(keyA, true, 250 ether);
         uint256 shares = vault.balanceOf(alice, tight);
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.PriceGuard.selector, _tick(keyA), int24(0)));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.PriceGuard.selector, _tick(keyA), int24(0)));
         lens.previewMigrate(alice, tight, wide, shares);
     }
 
@@ -993,7 +994,7 @@ contract OmegaFITest is BaseTest {
 
         (ok, reason) = lens.wouldAccept(tight, 600, 1200);
         assertFalse(ok);
-        assertEq(bytes4(reason), OmegaVault.BadRange.selector);
+        assertEq(bytes4(reason), OmegaTypes.BadRange.selector);
 
         (ok,) = lens.wouldRebalance(tight);
         assertTrue(ok);
@@ -1001,13 +1002,13 @@ contract OmegaFITest is BaseTest {
 
     function test_simulateAlwaysReverts() public {
         _deposit(alice, tight, 100 ether);
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.Simulated.selector, ""));
-        vault.simulate(OmegaVault.Op.Poke, abi.encode(tight));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.Simulated.selector, ""));
+        vault.simulate(OmegaTypes.Op.Poke, abi.encode(tight));
         // even for someone else's shares: nothing sticks
         bytes memory args = abi.encode(tight, alice, vault.balanceOf(alice, tight), bob);
         vm.prank(bob);
         vm.expectRevert();
-        vault.simulate(OmegaVault.Op.Withdraw, args);
+        vault.simulate(OmegaTypes.Op.Withdraw, args);
         assertGt(vault.balanceOf(alice, tight), 0);
     }
 
@@ -1047,7 +1048,7 @@ contract OmegaFITest is BaseTest {
         poolManager.initialize(plain, Constants.SQRT_PRICE_1_1);
         uint256[2] memory ids = [wide, tight];
         for (uint256 i; i < 2; ++i) {
-            OmegaVault.Strategy memory st = vault.getStrategy(ids[i]);
+            OmegaTypes.Strategy memory st = vault.getStrategy(ids[i]);
             positionManager.mint(
                 plain,
                 st.tickLower,

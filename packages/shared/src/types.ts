@@ -18,10 +18,15 @@ export type Deployment = {
   autopilot: Address;
   /** OmegaLens: leaderboard, positions and exact previews. */
   lens: Address;
+  /** ManagerRegistry: owns the vault; managers list strategies here with a bond. */
+  registry: Address;
   swapper: Address;
   staticWidthPolicy: Address;
   fullRangePolicy: Address;
   volatilityPolicy: Address;
+  volumeSeekerPolicy: Address;
+  /** Zero address when the deploy ran without V3_POSITION_MANAGER. */
+  v3Importer: Address;
   mWETH: Address;
   mUSDC: Address;
   /** Sorted pool currencies: mWETH and mUSDC in address order. */
@@ -31,8 +36,8 @@ export type Deployment = {
   poolA: PoolInfo;
   /** 0.05% / spacing 10: Adaptive and AI Pilot. */
   poolB: PoolInfo;
-  /** On-chain strategy ids for the app's four cards. */
-  strategies: { wide: number; tight: number; adaptive: number; aiPilot: number };
+  /** On-chain strategy ids for the app's strategy cards. */
+  strategies: { wide: number; tight: number; adaptive: number; aiPilot: number; seeker: number };
 };
 
 /** CuratorAutopilot.scorecard() return value. */

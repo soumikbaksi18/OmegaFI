@@ -13,6 +13,7 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 
 import {CuratorHook} from "./CuratorHook.sol";
 import {OmegaVault} from "./OmegaVault.sol";
+import {OmegaTypes} from "./OmegaTypes.sol";
 import {IRangePolicy} from "./interfaces/IRangePolicy.sol";
 import {PositionMath} from "./libraries/PositionMath.sol";
 
@@ -50,6 +51,8 @@ contract CuratorAutopilot {
     uint32 public constant FOLLOW_COOLDOWN = 1 days;
     /// @notice Intervals of shared history required before a switch can be confirmed.
     uint256 public constant MIN_SAMPLES = 4;
+    /// @notice The most a curator may take of the alpha their strategy produces.
+    uint16 public constant MAX_PERF_FEE_BPS = 2000;
     /// @notice ln(1 / 0.05) * 1e4: Wald's boundary for a nominal 5% false-switch rate.
     uint256 public constant EVIDENCE_NEEDED_E4 = 29_957;
 
@@ -85,6 +88,18 @@ contract CuratorAutopilot {
         bytes params;
     }
 
+    struct Performance {
+        uint128 indexE18;
+        uint128 highE18;
+    }
+
+    /// @dev The last priced per-share snapshot of a strategy.
+    struct Baseline {
+        uint256 per0;
+        uint256 per1;
+        bool set;
+    }
+
     struct PendingSigner {
         address signer;
         uint64 eta;
@@ -93,8 +108,10 @@ contract CuratorAutopilot {
     /// @dev A strategy as of now, with time and fees not yet folded into vault storage.
     struct Live {
         Checkpoint c;
-        uint256 amount0;
+        uint256 amount0; // what the strategy holds at the current price
         uint256 amount1;
+        uint256 twap0; // what it would hold with the pool at its TWAP: the basis for scoring
+        uint256 twap1;
         uint256 supply;
         uint160 sqrtP;
         uint160 sqrtTwap;
@@ -120,12 +137,21 @@ contract CuratorAutopilot {
     mapping(uint256 id => PendingUpgrade) public pendingUpgrade;
     mapping(uint256 id => PendingSigner) public pendingSigner;
 
+    /// @notice Performance fee per strategy, in bps of new alpha. Set once, before the strategy has any LPs.
+    mapping(uint256 id => uint16) public perfFeeBps;
+    /// @notice Net-of-fee alpha index per strategy (1e18 = start) and its high-water mark.
+    mapping(uint256 id => Performance) public performance;
+    mapping(uint256 id => Baseline) internal baselines;
+
     event CheckpointWritten(uint256 indexed id, uint32 ts, int64 alphaE9, uint256 per0, uint256 per1);
     event AutoFollowSet(address indexed user, bool enabled, uint16 minEdgeBps, uint16 maxLossBps);
     event Followed(address indexed user, uint256 indexed fromId, uint256 indexed toId, int256 edgeBps, uint256 llrE4);
+    event PerfFeeSet(uint256 indexed id, uint16 bps);
+    event PerfFeePaid(uint256 indexed id, uint256 shares, uint256 indexE18);
     event SignerSet(uint256 indexed id, address signer);
     event SignerProposed(uint256 indexed id, address signer, uint64 eta);
     event SignalApplied(uint256 indexed id, address indexed signer, int24 tickLower, int24 tickUpper, uint64 nonce);
+    event SleeveSignalApplied(uint256 indexed id, address indexed signer, uint256 target, uint256 bps, uint64 nonce);
     event UpgradeProposed(uint256 indexed id, address policy, uint64 eta, bytes params);
     event UpgradeExecuted(uint256 indexed id, address policy);
     event UpgradeCancelled(uint256 indexed id);
@@ -141,6 +167,8 @@ contract CuratorAutopilot {
     error NoUpgrade();
     error UpgradeNotReady();
     error TooSoon();
+    error NotVaultOwner();
+    error FeeLocked();
 
     constructor(OmegaVault _vault, uint32 _checkpointInterval) {
         vault = _vault;
@@ -181,12 +209,69 @@ contract CuratorAutopilot {
                     (c.alphaE9, c.hasAlpha) = _alphaE9(prev.per0, prev.per1, c.per0, c.per1, l.sqrtTwap);
                 }
             }
+            if (c.priced) {
+                // Performance is measured from the last priced snapshot, however many unpriced checkpoints lie
+                // in between: an interval can be left out of the ring, never out of the index. So nobody can
+                // make a loss disappear by getting a checkpoint recorded as unpriced.
+                Baseline storage base = baselines[id];
+                if (base.set) {
+                    (int64 since, bool ok) = _alphaE9(base.per0, base.per1, c.per0, c.per1, l.sqrtTwap);
+                    // fee shares dilute everyone: record the share as it is after the mint, so the fee is
+                    // counted once (in the index) and not again as a "loss" in the next interval's alpha
+                    uint256 minted = ok ? _settlePerformance(id, since, l.supply) : 0;
+                    if (minted != 0) {
+                        c.per0 = FullMath.mulDiv(c.per0, l.supply, l.supply + minted);
+                        c.per1 = FullMath.mulDiv(c.per1, l.supply, l.supply + minted);
+                    }
+                }
+                (base.per0, base.per1, base.set) = (c.per0, c.per1, true);
+            }
             uint8 next = r.count == 0 ? 0 : uint8((r.index + 1) % CHECKPOINTS);
             r.items[next] = c;
             r.index = next;
             if (r.count < CHECKPOINTS) r.count++;
             emit CheckpointWritten(id, c.ts, c.alphaE9, c.per0, c.per1);
         }
+    }
+
+    /// @notice Set a strategy's performance fee. Only the vault's owner (the registry), only once, and only
+    /// before anyone but the curator could have deposited, so no LP ever sees the fee change under them.
+    function setPerfFee(uint256 id, uint16 bps) external {
+        if (msg.sender != vault.owner()) revert NotVaultOwner();
+        if (bps > MAX_PERF_FEE_BPS || perfFeeBps[id] != 0 || vault.totalSupply(id) != 0) revert FeeLocked();
+        perfFeeBps[id] = bps;
+        emit PerfFeeSet(id, bps);
+    }
+
+    /// @dev Compound the interval's alpha into the strategy's index. When the index passes its high-water mark,
+    /// the curator is paid `perfFeeBps` of the new ground, in freshly minted shares, and the mark moves up to the
+    /// index net of that fee. Alpha is measured against simply holding, so fees are only ever paid for beating
+    /// that, and never twice for the same ground.
+    function _settlePerformance(uint256 id, int64 alphaE9, uint256 supply) internal returns (uint256 shares) {
+        Performance storage p = performance[id];
+        uint256 index = p.indexE18 == 0 ? 1e18 : p.indexE18;
+        uint256 high = p.highE18 == 0 ? 1e18 : p.highE18;
+        int256 factor = 1e9 + int256(alphaE9);
+        index = factor <= 0 ? 0 : index * uint256(factor) / 1e9;
+        if (index > type(uint128).max) index = type(uint128).max;
+
+        uint256 bps = perfFeeBps[id];
+        if (index > high) {
+            if (bps != 0 && supply != 0) {
+                // fraction of the strategy's value owed: fee rate x the gain since the mark, as a share of now
+                uint256 owedE18 = (index - high) * bps * 1e14 / index;
+                shares = supply * owedE18 / (1e18 - owedE18);
+                uint256 cap = supply / 20; // the vault's own ceiling per mint
+                if (shares > cap) (shares, owedE18) = (cap, cap * 1e18 / (supply + cap));
+                if (shares != 0) {
+                    vault.mintFee(id, shares);
+                    index = index * (1e18 - owedE18) / 1e18;
+                    emit PerfFeePaid(id, shares, index);
+                }
+            }
+            high = index;
+        }
+        (p.indexE18, p.highE18) = (uint128(index), uint128(high));
     }
 
     /// @notice The i-th newest checkpoint of a strategy (0 = newest).
@@ -233,7 +318,7 @@ contract CuratorAutopilot {
     /// for people to read; auto-follow acts only on `evidence`. Skips empty strategies and pending upgrades.
     /// @return bestId fromId itself when nothing beats it
     function recommend(uint256 fromId) public view returns (uint256 bestId, int256 fromAlphaBps, int256 bestAlphaBps) {
-        OmegaVault.Strategy memory a = vault.getStrategy(fromId);
+        OmegaTypes.Strategy memory a = vault.getStrategy(fromId);
         fromAlphaBps = scorecard(fromId).alphaBps;
         (bestId, bestAlphaBps) = (fromId, fromAlphaBps);
 
@@ -296,7 +381,7 @@ contract CuratorAutopilot {
     /// @return toId 0 when no strategy has confirmed evidence against `fromId`
     function followTarget(address user, uint256 fromId) public view returns (uint256 toId, int256 edgeBps, uint256 llrE4) {
         AutoFollow memory f = autoFollow[user];
-        OmegaVault.Strategy memory a = vault.getStrategy(fromId);
+        OmegaTypes.Strategy memory a = vault.getStrategy(fromId);
         uint256 moving = _valueAtTwap(fromId, vault.balanceOf(user, fromId));
         uint256[] memory ids = vault.allStrategies();
         for (uint256 i; i < ids.length; ++i) {
@@ -383,13 +468,39 @@ contract CuratorAutopilot {
     function rebalanceWithSignal(uint256 id, int24 tickLower, int24 tickUpper, uint64 deadline, bytes calldata sig)
         external
     {
-        if (block.timestamp > deadline) revert SignalExpired();
-        address signer = signerOf[id];
-        bytes32 digest = MessageHashUtils.toEthSignedMessageHash(signalHash(id, tickLower, tickUpper, deadline));
-        if (signer == address(0) || ECDSA.recover(digest, sig) != signer) revert BadSignature();
-        uint64 nonce = signalNonce[id]++;
+        (address signer, uint64 nonce) = _useSignal(id, signalHash(id, tickLower, tickUpper, deadline), deadline, sig);
         vault.rebalanceTo(id, tickLower, tickUpper);
         emit SignalApplied(id, signer, tickLower, tickUpper, nonce);
+    }
+
+    /// @notice The hash a strategy's signer signs to send its sleeve out (`bps` of the strategy into `target`) or,
+    /// with bps = 0, to bring it home. Same nonce as range signals.
+    function sleeveHash(uint256 id, uint256 target, uint256 bps, uint64 deadline) public view returns (bytes32) {
+        return keccak256(
+            abi.encode(block.chainid, address(this), "sleeve", id, signalNonce[id], target, bps, deadline)
+        );
+    }
+
+    /// @notice Submit a signed sleeve instruction. Anyone may relay it; the vault enforces the strategy's sleeve
+    /// terms, the price guard and the cooldown.
+    function sleeveWithSignal(uint256 id, uint256 target, uint256 bps, uint64 deadline, bytes calldata sig) external {
+        (address signer, uint64 nonce) = _useSignal(id, sleeveHash(id, target, bps, deadline), deadline, sig);
+        if (bps == 0) vault.recallSleeve(id);
+        else vault.deploySleeve(id, target, bps);
+        emit SleeveSignalApplied(id, signer, target, bps, nonce);
+    }
+
+    /// @dev Check a signal's deadline and signature against the strategy's signer, and consume its nonce.
+    function _useSignal(uint256 id, bytes32 hash, uint64 deadline, bytes calldata sig)
+        internal
+        returns (address signer, uint64 nonce)
+    {
+        if (block.timestamp > deadline) revert SignalExpired();
+        signer = signerOf[id];
+        if (signer == address(0) || ECDSA.recover(MessageHashUtils.toEthSignedMessageHash(hash), sig) != signer) {
+            revert BadSignature();
+        }
+        nonce = signalNonce[id]++;
     }
 
     // ================================================================ timelocked upgrades
@@ -425,9 +536,9 @@ contract CuratorAutopilot {
     }
 
     /// @dev Same pair as `a`, has shares, and is not about to change policy or signer.
-    function _eligible(OmegaVault.Strategy memory a, uint256 id) internal view returns (bool) {
+    function _eligible(OmegaTypes.Strategy memory a, uint256 id) internal view returns (bool) {
         if (vault.totalSupply(id) == 0 || pendingUpgrade[id].eta != 0 || pendingSigner[id].eta != 0) return false;
-        OmegaVault.Strategy memory b = vault.getStrategy(id);
+        OmegaTypes.Strategy memory b = vault.getStrategy(id);
         return Currency.unwrap(a.key.currency0) == Currency.unwrap(b.key.currency0)
             && Currency.unwrap(a.key.currency1) == Currency.unwrap(b.key.currency1);
     }
@@ -452,11 +563,11 @@ contract CuratorAutopilot {
     function _valueAtTwap(uint256 id, uint256 shares) internal view returns (uint256) {
         if (shares == 0) return 0;
         Live memory l = _live(id);
-        return FullMath.mulDiv(PositionMath.value1(l.amount0, l.amount1, l.sqrtTwap), shares, l.supply);
+        return FullMath.mulDiv(PositionMath.value1(l.twap0, l.twap1, l.sqrtTwap), shares, l.supply);
     }
 
     function _live(uint256 id) internal view returns (Live memory l) {
-        OmegaVault.Strategy memory s = vault.getStrategy(id);
+        OmegaTypes.Strategy memory s = vault.getStrategy(id);
         PoolId poolId = s.key.toId();
         l.poolId = poolId;
         (l.sqrtP, l.tick,,) = poolManager.getSlot0(poolId);
@@ -469,6 +580,12 @@ contract CuratorAutopilot {
         (l.amount0, l.amount1) = PositionMath.amountsFor(s.tickLower, s.tickUpper, s.liquidity, l.sqrtP, l.tick);
         l.amount0 += s.idle0;
         l.amount1 += s.idle1;
+        // Scores are built from the position as it would stand with the pool at its TWAP. A position's token mix
+        // is a function of the price, so this takes the spot price out of the measurement altogether: pushing
+        // spot around inside the guard band at checkpoint time changes nothing that is recorded.
+        (l.twap0, l.twap1) = PositionMath.amountsFor(s.tickLower, s.tickUpper, s.liquidity, l.sqrtTwap, l.twap);
+        l.twap0 += s.idle0;
+        l.twap1 += s.idle1;
         (l.c.acc0, l.c.acc1) = (s.acc0, s.acc1);
         if (s.liquidity > 0 && l.supply > 0) {
             // fees accrued in the position and not yet collected by a poke
@@ -483,16 +600,30 @@ contract CuratorAutopilot {
             }
             l.amount0 += f0;
             l.amount1 += f1;
+            l.twap0 += f0;
+            l.twap1 += f1;
             l.c.acc0 += FullMath.mulDiv(f0, 1e18, l.supply);
             l.c.acc1 += FullMath.mulDiv(f1, 1e18, l.supply);
+        }
+
+        // a sleeve is part of the strategy: its share of the target strategy's assets counts as its own
+        {
+            (uint256 target, uint256 held,,,,,) = vault.sleeves(id);
+            if (held != 0) {
+                Live memory t = _live(target); // a target never has a sleeve itself, so this goes one level deep
+                l.amount0 += FullMath.mulDiv(t.amount0, held, t.supply);
+                l.amount1 += FullMath.mulDiv(t.amount1, held, t.supply);
+                l.twap0 += FullMath.mulDiv(t.twap0, held, t.supply);
+                l.twap1 += FullMath.mulDiv(t.twap1, held, t.supply);
+            }
         }
 
         l.c.ts = uint32(block.timestamp);
         (l.c.inRangeSecs,) = hook.timeInRange(id, poolId);
         if (l.supply > 0) {
             l.c.priced = true;
-            l.c.per0 = FullMath.mulDiv(l.amount0, 1e18, l.supply);
-            l.c.per1 = FullMath.mulDiv(l.amount1, 1e18, l.supply);
+            l.c.per0 = FullMath.mulDiv(l.twap0, 1e18, l.supply);
+            l.c.per1 = FullMath.mulDiv(l.twap1, 1e18, l.supply);
         }
     }
 

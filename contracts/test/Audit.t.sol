@@ -19,6 +19,7 @@ import {BaseTest} from "./utils/BaseTest.sol";
 
 import {CuratorHook} from "../src/CuratorHook.sol";
 import {OmegaVault} from "../src/OmegaVault.sol";
+import {OmegaTypes} from "../src/OmegaTypes.sol";
 import {CuratorAutopilot, Scorecard} from "../src/CuratorAutopilot.sol";
 import {OmegaLens} from "../src/OmegaLens.sol";
 import {IRangePolicy} from "../src/interfaces/IRangePolicy.sol";
@@ -209,15 +210,15 @@ contract AuditTest is BaseTest {
         assertEq(_tick(keyB), 46_054);
 
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.NotSeeded.selector);
+        vm.expectRevert(OmegaTypes.NotSeeded.selector);
         lens.previewDeposit(full, 1000 ether, 1000 ether);
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.NotSeeded.selector);
+        vm.expectRevert(OmegaTypes.NotSeeded.selector);
         vault.deposit(full, 1000 ether, 1000 ether, 0);
 
         uint256 shares = _deposit(alice, tight, 100 ether);
         vm.prank(alice);
-        vm.expectRevert(OmegaVault.NotSeeded.selector);
+        vm.expectRevert(OmegaTypes.NotSeeded.selector);
         vault.migrate(tight, full, shares, 0);
     }
 
@@ -230,7 +231,7 @@ contract AuditTest is BaseTest {
         int24 spot = _tick(keyB);
         assertGt(spot, 1000);
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(OmegaVault.PriceGuard.selector, spot, int24(0)));
+        vm.expectRevert(abi.encodeWithSelector(OmegaTypes.PriceGuard.selector, spot, int24(0)));
         vault.deposit(full, 1000 ether, 1000 ether, 0);
     }
 
@@ -265,10 +266,10 @@ contract AuditTest is BaseTest {
         uint64 deadline = uint64(vm.getBlockTimestamp() + 1);
         // the two ranges the original attack alternated between
         bytes memory sig = _sign(tight, -120, 39_840, deadline);
-        vm.expectRevert(OmegaVault.BadRange.selector);
+        vm.expectRevert(OmegaTypes.BadRange.selector);
         autopilot.rebalanceWithSignal(tight, -120, 39_840, deadline, sig);
         sig = _sign(tight, -39_840, 120, deadline);
-        vm.expectRevert(OmegaVault.BadRange.selector);
+        vm.expectRevert(OmegaTypes.BadRange.selector);
         autopilot.rebalanceWithSignal(tight, -39_840, 120, deadline, sig);
     }
 
@@ -376,9 +377,9 @@ contract AuditTest is BaseTest {
         _swapTo(mallory, keyA, true, 1, -30_000);
         _warp(31 minutes);
         vm.prank(mallory);
-        vm.expectRevert(OmegaVault.PriceUnanchored.selector);
+        vm.expectRevert(OmegaTypes.PriceUnanchored.selector);
         vault.rebalance(tight);
-        vm.expectRevert(OmegaVault.PriceUnanchored.selector);
+        vm.expectRevert(OmegaTypes.PriceUnanchored.selector);
         vault.rebalance(tight); // not even the curator
         assertEq(vault.getStrategy(tight).liquidity, liquidity, "still in its range, ready if the price returns");
 

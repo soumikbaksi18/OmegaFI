@@ -129,6 +129,26 @@ export const omegaLensAbi = [
             "internalType": "uint32"
           },
           {
+            "name": "perfFeeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "sleeveLimitBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "sleeveTarget",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "sleeveValue1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
             "name": "score",
             "type": "tuple",
             "internalType": "struct Scorecard",
@@ -502,6 +522,26 @@ export const omegaLensAbi = [
             "name": "lastRebalance",
             "type": "uint32",
             "internalType": "uint32"
+          },
+          {
+            "name": "perfFeeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "sleeveLimitBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "sleeveTarget",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "sleeveValue1",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "score",

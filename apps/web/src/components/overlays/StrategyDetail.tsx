@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, BadgeCheck, Cpu, Plus, RefreshCw, Share2, Timer } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, Cpu, Plus, RefreshCw, Share2, Timer, ArrowUpFromLine } from "lucide-react";
 import { PushScreen } from "@/components/ui/overlay";
 import { Asset, Glass, Meter, Pill } from "@/components/ui/primitives";
 import { RangeChart } from "@/components/charts/RangeChart";
@@ -33,7 +33,9 @@ function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }
       run: () => s.openSheet(pos ? { kind: "migrate", from: id } : { kind: "migrate", to: id }),
     },
     { label: "Rebalance", icon: RefreshCw, run: () => s.toast("Rebalancing is automatic", "Anyone can call rebalance() once price leaves the range, spot ≈ TWAP and the pool has liquidity in range", "info") },
-    { label: "Share", icon: Share2, run: () => s.toast("Link copied", "Share this strategy's on-chain scorecard", "info") },
+    pos
+      ? { label: "Withdraw", icon: ArrowUpFromLine, run: () => s.openSheet({ kind: "withdraw", strategyId: id }) }
+      : { label: "Share", icon: Share2, run: () => s.toast("Link copied", "Share this strategy's on-chain scorecard", "info") },
   ];
 
   return (
@@ -59,6 +61,12 @@ function Body({ id }: { id: NonNullable<ReturnType<typeof useStore>["screen"]> }
           <div>
             <p className="text-[12px] text-fg/70">Fee APR · {st.scorecard.window}, measured on-chain</p>
             <p className="text-[40px] font-semibold leading-none tabular">{pct(st.scorecard.feeApr)}</p>
+            {st.scorecard.alpha !== undefined && (
+              <p className="mt-1.5 text-[12.5px] text-fg/80">
+                {st.scorecard.alpha >= 0 ? "+" : ""}
+                {st.scorecard.alpha.toFixed(2)}% vs just holding
+              </p>
+            )}
             <p className="mt-2 font-mono text-[12px] tracking-wider text-fg/70">{st.policyLabel}</p>
           </div>
         </div>

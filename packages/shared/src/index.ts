@@ -28,6 +28,7 @@ export const STRATEGY_SLUGS = {
   tight: "tight",
   adaptive: "adaptive",
   "ai-pilot": "aiPilot",
+  "volume-seeker": "seeker",
 } as const satisfies Record<string, keyof Deployment["strategies"]>;
 
 export function getDeployment(chainId: number = DEFAULT_CHAIN_ID): Deployment | undefined {

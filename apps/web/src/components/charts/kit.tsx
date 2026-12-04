@@ -5,7 +5,7 @@ import { cn } from "@/lib/format";
 import type { Strategy, StrategyId } from "@/lib/types";
 
 /** Fixed series order: colour follows the strategy, never its rank. */
-export const SERIES_ORDER: StrategyId[] = ["adaptive", "wide", "tight", "ai-pilot"];
+export const SERIES_ORDER: StrategyId[] = ["adaptive", "wide", "tight", "ai-pilot", "volume-seeker"];
 export const seriesColor = (id: StrategyId) => `var(--s-${id})`;
 export const bySeries = (list: Strategy[]) =>
   [...list].sort((a, b) => SERIES_ORDER.indexOf(a.id) - SERIES_ORDER.indexOf(b.id));

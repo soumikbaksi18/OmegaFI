@@ -12,6 +12,7 @@ import {Constants} from "@uniswap/v4-core/test/utils/Constants.sol";
 import {BaseTest} from "./utils/BaseTest.sol";
 import {CuratorHook} from "../src/CuratorHook.sol";
 import {OmegaVault} from "../src/OmegaVault.sol";
+import {OmegaTypes} from "../src/OmegaTypes.sol";
 import {StaticWidthPolicy} from "../src/policies/StaticWidthPolicy.sol";
 import {V3Importer, IV3PositionManager} from "../src/periphery/V3Importer.sol";
 
@@ -204,7 +205,7 @@ contract V3ImporterTest is BaseTest {
         v3.approve(address(importer), id);
         vm.expectRevert("Price slippage check");
         importer.importV3(id, tight, 11 ether, 4 ether, 1, block.timestamp);
-        vm.expectRevert(OmegaVault.Slippage.selector);
+        vm.expectRevert(OmegaTypes.Slippage.selector);
         importer.importV3(id, tight, 10 ether, 4 ether, type(uint256).max, block.timestamp);
         vm.stopPrank();
     }

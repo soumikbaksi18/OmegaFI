@@ -11,6 +11,7 @@ import { Toasts } from "@/components/ui/overlay";
 import { StrategyDetail } from "@/components/overlays/StrategyDetail";
 import { DepositSheet } from "@/components/overlays/DepositSheet";
 import { MigrateSheet } from "@/components/overlays/MigrateSheet";
+import { WithdrawSheet } from "@/components/overlays/WithdrawSheet";
 
 /** Everything that sits above the routed screens: frame, navigation, pushed screens, sheets, toasts. */
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -29,6 +30,7 @@ function Overlays() {
       <StrategyDetail />
       <DepositSheet />
       <MigrateSheet />
+      <WithdrawSheet />
       <Toasts />
     </>
   );

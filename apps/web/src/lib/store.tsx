@@ -24,7 +24,8 @@ import { errMessage, type OnStep, type TxCtx } from "./live/write";
 
 export type Sheet =
   | { kind: "deposit"; strategyId?: StrategyId }
-  | { kind: "migrate"; from?: StrategyId; to?: StrategyId };
+  | { kind: "migrate"; from?: StrategyId; to?: StrategyId }
+  | { kind: "withdraw"; strategyId?: StrategyId };
 
 export interface Toast {
   id: number;
@@ -52,6 +53,7 @@ type Action =
   | { type: "connect" }
   | { type: "deposit"; strategyId: StrategyId; usd: number }
   | { type: "migrate"; from: StrategyId; to: StrategyId; fraction: number }
+  | { type: "withdraw"; strategyId: StrategyId; fraction: number }
   | { type: "autoFollow"; config: AutoFollowConfig; log: boolean }
   | { type: "optOut"; strategyId: StrategyId }
   | { type: "toggleHide" }
@@ -102,6 +104,25 @@ function reducer(state: State, a: Action): State {
         ...state,
         positions: upsert(state.positions, a.strategyId, a.usd),
         activity: [log({ kind: "deposit", title: `Deposited into ${s.name}`, detail: `${(a.usd / s.sharePrice).toFixed(1)} shares minted`, amountUsd: a.usd }), ...state.activity],
+      };
+    }
+    case "withdraw": {
+      const pos = state.positions.find((p) => p.strategyId === a.strategyId);
+      if (!pos) return state;
+      const out = pos.valueUsd * a.fraction;
+      return {
+        ...state,
+        positions: state.positions
+          .map((p) =>
+            p.strategyId === a.strategyId
+              ? { ...p, valueUsd: p.valueUsd - out, shares: p.shares * (1 - a.fraction), pnl7dUsd: p.pnl7dUsd * (1 - a.fraction) }
+              : p,
+          )
+          .filter((p) => p.valueUsd > 0.5),
+        activity: [
+          log({ kind: "withdraw", title: `Withdrew from ${mockById(a.strategyId).name}`, detail: `${(out / mockById(a.strategyId).sharePrice).toFixed(1)} shares burned`, amountUsd: -out }),
+          ...state.activity,
+        ],
       };
     }
     case "migrate": {
@@ -197,6 +218,9 @@ interface Store extends State {
   /** Demo: instant. Live: real transactions; `onStep` reports progress. Resolves with the shares minted. */
   deposit(strategyId: StrategyId, amountUsd: number, onStep?: OnStep): Promise<{ shares: number }>;
   migrate(from: StrategyId, to: StrategyId, fraction: number, onStep?: OnStep): Promise<{ shares: number }>;
+  /** Live: what withdrawing `fraction` of the position would pay right now, after any unvested fees. Null in demo. */
+  quoteWithdraw(strategyId: StrategyId, fraction: number): Promise<{ weth: number; usdc: number } | null>;
+  withdraw(strategyId: StrategyId, fraction: number, onStep?: OnStep): Promise<{ weth: number; usdc: number; forfeitedUsd: number }>;
   setAutoFollow(config: AutoFollowConfig): Promise<void>;
   faucet(): Promise<void>;
   optOut(strategyId: StrategyId): void;
@@ -406,6 +430,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { shares: r.sharesOut };
       },
 
+      quoteWithdraw: async (strategyId, fraction) => {
+        if (!isLive || !snap) return null;
+        const ctx = await txCtx();
+        const q = await tx.quoteWithdraw(ctx, snap, strategyId, fraction);
+        return { weth: q.weth, usdc: q.usdc };
+      },
+
+      withdraw: async (strategyId, fraction, onStep) => {
+        const name = strategy(strategyId).name;
+        if (!isLive) {
+          const out = (state.positions.find((p) => p.strategyId === strategyId)?.valueUsd ?? 0) * fraction;
+          dispatch({ type: "withdraw", strategyId, fraction });
+          toast("Withdrawal complete", `${name} · back in your wallet`);
+          return { weth: out / 2 / (snap?.ethUsd ?? ETH_PRICE), usdc: out / 2, forfeitedUsd: 0 };
+        }
+        const r = await runTx("Withdrawal", (ctx, s) =>
+          tx.withdraw(ctx, s, strategyId, fraction, state.autoFollow.maxSlippageBps, onStep ?? (() => {})),
+        );
+        toast("Withdrawal complete", `${name} · ${r.hash.slice(0, 10)}…`);
+        return r;
+      },
+
       setAutoFollow: async (config) => {
         if (isLive) {
           await runTx("Autopilot update", (ctx) =>
@@ -447,7 +493,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       toast,
       dismissToast: (id) => dispatch({ type: "dismissToast", id }),
     };
-  }, [state, mode, snap, live.isError, activity.data, connection.address, bootedAt, toast, runTx]);
+  }, [state, mode, snap, live.isError, activity.data, connection.address, bootedAt, toast, runTx, txCtx]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

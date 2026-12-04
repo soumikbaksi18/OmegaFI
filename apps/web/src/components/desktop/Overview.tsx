@@ -293,6 +293,15 @@ function Positions() {
                       >
                         Migrate
                       </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          s.openSheet({ kind: "withdraw", strategyId: st.id });
+                        }}
+                        className="rounded-xl bg-fg/[0.07] px-3 py-1.5 text-[12.5px] font-medium hover:bg-fg/[0.12]"
+                      >
+                        Withdraw
+                      </button>
                     </div>
                   </td>
                 </tr>

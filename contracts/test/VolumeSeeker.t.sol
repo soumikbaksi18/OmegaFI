@@ -78,7 +78,8 @@ contract VolumeSeekerTest is OmegaFixture {
     /// More volume above the price than below, but the bands above fill up with someone else's liquidity:
     /// fees per unit of liquidity are now better below, so that is where the range goes.
     function test_prefersTheLessCrowdedSide() public {
-        uint256 narrow = vault.createStrategy(keyA, seekerPolicy, abi.encode(poolId, uint16(5)), address(this));
+        // nine bands: the vault's margin rule leaves three places to put it around the TWAP's band
+        uint256 narrow = vault.createStrategy(keyA, seekerPolicy, abi.encode(poolId, uint16(9)), address(this));
 
         // list a fixed-width strategy whose range sits above today's price; it has no deposits yet
         _swap(keyA, false, 45 ether);
@@ -89,29 +90,33 @@ contract VolumeSeekerTest is OmegaFixture {
         _swap(keyA, true, 45 ether);
         _warp(2 days); // forget the volume so far; the TWAP is back near 0
 
-        // trips to 3% below the price, and twice as many to 3% above it. The two hot bands are five bands
-        // apart, so a five-band range can hold only one of them.
+        // trips to 5% below the price, and twice as many to 6% above it. The two hot bands are ten bands apart,
+        // so a nine-band range can hold only one of them.
         for (uint256 i; i < 3; ++i) {
-            _swap(keyA, true, 58 ether);
-            _swap(keyA, false, 58 ether);
+            _swap(keyA, true, 104 ether);
+            _swap(keyA, false, 104 ether);
             for (uint256 j; j < 2; ++j) {
-                _swap(keyA, false, 58 ether);
-                _swap(keyA, true, 58 ether);
+                _swap(keyA, false, 127 ether);
+                _swap(keyA, true, 127 ether);
             }
             _warp(5 minutes);
         }
+        // settle a few ticks above 0, so the TWAP's band is band 0
+        int24 t = _tick(keyA);
+        if (t < 20) _swap(keyA, false, uint256(int256(20 - t)) * 0.2 ether);
         _warp(1 hours);
+        (,, int24 twap) = hook.observe(poolId, 30 minutes);
+        assertEq(hook.bandOf(twap, 60), 0);
 
         (int24 loBefore, int24 hiBefore) = lens.targetRange(narrow);
-        assertTrue(loBefore <= 120 && hiBefore >= 180, "by volume alone, the range takes the busier band above");
-        assertGt(loBefore, -180, "and leaves the quieter one below");
+        assertEq(hiBefore, 360, "by volume alone, the range reaches up to take the busier band");
+        assertEq(loBefore, -180);
 
         // now the bands above fill up with someone else's liquidity
         _deposit(alice, crowd, 2000 ether);
         (int24 loAfter, int24 hiAfter) = lens.targetRange(narrow);
-        assertLt(loAfter, loBefore, "with a crowd above, the range moves down");
-        assertTrue(loAfter <= -180 && hiAfter < 180, "to the band it can have mostly to itself");
-        assertEq(hiAfter - loAfter, 300);
+        assertEq(loAfter, -300, "with a crowd above, it reaches down instead, to the band it can have mostly to itself");
+        assertEq(hiAfter, 240);
     }
 
     function test_rebalanceUsesTheSeekerRange() public {
@@ -134,7 +139,7 @@ contract VolumeSeekerTest is OmegaFixture {
 
     function test_badWidthRejected() public {
         vm.expectRevert(VolumeSeekerPolicy.BadWidth.selector);
-        vault.createStrategy(keyA, seekerPolicy, abi.encode(poolId, uint16(2)), address(this));
+        vault.createStrategy(keyA, seekerPolicy, abi.encode(poolId, uint16(4)), address(this)); // no room for the margin
         vm.expectRevert(VolumeSeekerPolicy.BadWidth.selector);
         vault.createStrategy(keyA, seekerPolicy, abi.encode(poolId, uint16(41)), address(this));
     }

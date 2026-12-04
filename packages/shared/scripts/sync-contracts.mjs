@@ -21,6 +21,8 @@ const ARTIFACTS = [
   { file: "OmegaVault.sol/OmegaVault.json", name: "omegaVaultAbi" },
   { file: "CuratorAutopilot.sol/CuratorAutopilot.json", name: "curatorAutopilotAbi" },
   { file: "OmegaLens.sol/OmegaLens.json", name: "omegaLensAbi" },
+  { file: "ManagerRegistry.sol/ManagerRegistry.json", name: "managerRegistryAbi" },
+  { file: "V3Importer.sol/V3Importer.json", name: "v3ImporterAbi" },
   { file: "DemoSwapper.sol/DemoSwapper.json", name: "demoSwapperAbi" },
   { file: "MockERC20.sol/MockERC20.json", name: "mockErc20Abi" },
   { file: "IRangePolicy.sol/IRangePolicy.json", name: "rangePolicyAbi" },
