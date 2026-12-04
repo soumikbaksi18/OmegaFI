@@ -32,6 +32,8 @@ export interface Toast {
   title: string;
   body?: string;
   tone: "ok" | "info" | "warn";
+  /** transaction this toast is about: shown as a link to the block explorer */
+  hash?: string;
 }
 
 /** demo: mock data, nothing touches a chain. live: everything is read from and written to the contracts. */
@@ -216,18 +218,18 @@ interface Store extends State {
   connect(withWallet: boolean): Promise<boolean>;
   quoteDeposit(strategyId: StrategyId, amountUsd: number): DepositQuote;
   /** Demo: instant. Live: real transactions; `onStep` reports progress. Resolves with the shares minted. */
-  deposit(strategyId: StrategyId, amountUsd: number, onStep?: OnStep): Promise<{ shares: number }>;
-  migrate(from: StrategyId, to: StrategyId, fraction: number, onStep?: OnStep): Promise<{ shares: number }>;
+  deposit(strategyId: StrategyId, amountUsd: number, onStep?: OnStep): Promise<{ shares: number; hash?: string }>;
+  migrate(from: StrategyId, to: StrategyId, fraction: number, onStep?: OnStep): Promise<{ shares: number; hash?: string }>;
   /** Live: what withdrawing `fraction` of the position would pay right now, after any unvested fees. Null in demo. */
   quoteWithdraw(strategyId: StrategyId, fraction: number): Promise<{ weth: number; usdc: number } | null>;
-  withdraw(strategyId: StrategyId, fraction: number, onStep?: OnStep): Promise<{ weth: number; usdc: number; forfeitedUsd: number }>;
+  withdraw(strategyId: StrategyId, fraction: number, onStep?: OnStep): Promise<{ weth: number; usdc: number; forfeitedUsd: number; hash?: string }>;
   setAutoFollow(config: AutoFollowConfig): Promise<void>;
   faucet(): Promise<void>;
   optOut(strategyId: StrategyId): void;
   toggleHide(): void;
   openStrategy(id: StrategyId | null): void;
   openSheet(sheet: Sheet | null): void;
-  toast(title: string, body?: string, tone?: Toast["tone"]): void;
+  toast(title: string, body?: string, tone?: Toast["tone"], hash?: string): void;
   dismissToast(id: number): void;
 }
 
@@ -250,10 +252,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (deployment && localStorage.getItem(MODE_KEY) === "live") setMode("live");
   }, []);
 
-  const toast = useCallback((title: string, body?: string, tone: Toast["tone"] = "ok") => {
+  const toast = useCallback((title: string, body?: string, tone: Toast["tone"] = "ok", hash?: string) => {
     const id = Date.now() + Math.random();
-    dispatch({ type: "toast", toast: { id, title, body, tone } });
-    setTimeout(() => dispatch({ type: "dismissToast", id }), tone === "warn" ? 6000 : 3800);
+    dispatch({ type: "toast", toast: { id, title, body, tone, hash } });
+    // a toast with a transaction link stays long enough to click it
+    setTimeout(() => dispatch({ type: "dismissToast", id }), hash ? 12_000 : tone === "warn" ? 6000 : 3800);
   }, []);
 
   const live = useQuery({
@@ -411,8 +414,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return { shares: amountUsd / strategy(strategyId).sharePrice };
         }
         const r = await runTx("Deposit", (ctx, s) => tx.deposit(ctx, s, strategyId, amountUsd, onStep ?? (() => {})));
-        toast("Deposit confirmed", `${usd(amountUsd)} into ${name} · ${r.hash.slice(0, 10)}…`);
-        return { shares: r.shares };
+        toast("Deposit confirmed", `${usd(amountUsd)} into ${name}`, "ok", r.hash);
+        return { shares: r.shares, hash: r.hash };
       },
 
       migrate: async (from, to, fraction, onStep) => {
@@ -426,8 +429,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const r = await runTx("Migration", (ctx, s) =>
           tx.migrate(ctx, s, from, to, fraction, state.autoFollow.maxSlippageBps, onStep ?? (() => {})),
         );
-        toast("Migration complete", `${label} in one transaction · ${r.hash.slice(0, 10)}…`);
-        return { shares: r.sharesOut };
+        toast("Migration complete", `${label} in one transaction`, "ok", r.hash);
+        return { shares: r.sharesOut, hash: r.hash };
       },
 
       quoteWithdraw: async (strategyId, fraction) => {
@@ -448,13 +451,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const r = await runTx("Withdrawal", (ctx, s) =>
           tx.withdraw(ctx, s, strategyId, fraction, state.autoFollow.maxSlippageBps, onStep ?? (() => {})),
         );
-        toast("Withdrawal complete", `${name} · ${r.hash.slice(0, 10)}…`);
+        toast("Withdrawal complete", `${name} · back in your wallet`, "ok", r.hash);
         return r;
       },
 
       setAutoFollow: async (config) => {
         if (isLive) {
-          await runTx("Autopilot update", (ctx) =>
+          const r = await runTx("Autopilot update", (ctx) =>
             tx.setAutoFollow(ctx, {
               enabled: config.enabled,
               minGainBps: config.minImprovementBps,
@@ -463,8 +466,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               allowed: config.allowed,
             }),
           );
+          dispatch({ type: "autoFollow", config, log: false });
+          toast("Autopilot rules saved", config.enabled ? "follow() reverts unless every rule holds" : "Autopilot is off", "info", r.hash);
+          return;
         }
-        dispatch({ type: "autoFollow", config, log: !isLive });
+        dispatch({ type: "autoFollow", config, log: true });
         toast("Autopilot rules saved", config.enabled ? "follow() reverts unless every rule holds" : "Autopilot is off", "info");
       },
 
@@ -474,8 +480,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         toast("Minting test tokens", "Confirm two transactions in your wallet", "info");
-        await runTx("Faucet", (ctx) => tx.faucet(ctx));
-        toast("Test tokens minted", "1 mWETH + 5,000 mUSDC");
+        const r = await runTx("Faucet", (ctx) => tx.faucet(ctx));
+        toast("Test tokens minted", "1 mWETH + 5,000 mUSDC", "ok", r.hash);
       },
 
       optOut: (strategyId) => {

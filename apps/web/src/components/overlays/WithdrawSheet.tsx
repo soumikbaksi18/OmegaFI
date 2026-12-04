@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CircleCheck } from "lucide-react";
-import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
+import { Sheet, TxLink, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, Chip, PrimaryButton } from "@/components/ui/primitives";
 import { cn, num, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -30,7 +30,7 @@ function Body({ initial }: { initial?: StrategyId }) {
   const tx = useTxSteps(STEPS, 800, live);
   const committed = useRef(false);
   const [quote, setQuote] = useState<{ weth: number; usdc: number } | null>(null);
-  const [receipt, setReceipt] = useState<{ weth: number; usdc: number; forfeitedUsd: number } | null>(null);
+  const [receipt, setReceipt] = useState<{ weth: number; usdc: number; forfeitedUsd: number; hash?: string } | null>(null);
 
   const pos = s.positions.find((p) => p.strategyId === id);
   const st = id ? s.strategy(id) : undefined;
@@ -86,6 +86,7 @@ function Body({ initial }: { initial?: StrategyId }) {
             {usd(receipt.forfeitedUsd)} of fees were still vesting and stayed with the LPs who remain.
           </p>
         )}
+        <TxLink hash={receipt?.hash} className="mt-3 block" />
         <PrimaryButton className="mt-6" onClick={() => s.openSheet(null)}>
           Done
         </PrimaryButton>

@@ -3,7 +3,7 @@
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { CircleCheck } from "lucide-react";
-import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
+import { Sheet, TxLink, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
 import { num, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -31,6 +31,7 @@ function Body({ initial }: { initial?: StrategyId }) {
   const tx = useTxSteps(STEPS, 850, live);
   const committed = useRef(false);
   const [minted, setMinted] = useState<number | null>(null);
+  const [hash, setHash] = useState<string | undefined>();
   const st = s.strategy(id);
   const value = Number(amount) || 0;
   const quote = s.quoteDeposit(id, value);
@@ -49,6 +50,7 @@ function Body({ initial }: { initial?: StrategyId }) {
     try {
       const r = await s.deposit(id, value, tx.set);
       setMinted(r.shares);
+      setHash(r.hash);
       tx.set(STEPS.length);
     } catch {
       tx.reset(); // the store already showed the error
@@ -68,6 +70,7 @@ function Body({ initial }: { initial?: StrategyId }) {
         <p className="mt-1 text-[13px] text-fg/60">
           {usd(value)} deposited · {num(minted ?? quote.shares)} shares minted
         </p>
+        <TxLink hash={hash} className="mt-3 block" />
         <PrimaryButton className="mt-6" onClick={() => s.openSheet(null)}>
           Done
         </PrimaryButton>

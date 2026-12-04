@@ -3,7 +3,7 @@
 import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, CircleCheck, Zap } from "lucide-react";
-import { Sheet, TxSteps, useTxSteps } from "@/components/ui/overlay";
+import { Sheet, TxLink, TxSteps, useTxSteps } from "@/components/ui/overlay";
 import { Asset, AssetHalo, Chip, PrimaryButton } from "@/components/ui/primitives";
 import { cn, num, pct, usd } from "@/lib/format";
 import { useStore } from "@/lib/store";
@@ -31,7 +31,7 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
   const live = s.mode === "live";
   const tx = useTxSteps(STEPS, 800, live);
   const committed = useRef(false);
-  const [receipt, setReceipt] = useState<{ moved: number; shares: number } | null>(null);
+  const [receipt, setReceipt] = useState<{ moved: number; shares: number; hash?: string } | null>(null);
 
   const pos = s.positions.find((p) => p.strategyId === from);
   const src = from ? s.strategy(from) : undefined;
@@ -64,7 +64,7 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
     tx.set(0);
     try {
       const r = await s.migrate(from, to, fraction, tx.set);
-      setReceipt({ moved, shares: r.shares });
+      setReceipt({ moved, shares: r.shares, hash: r.hash });
       tx.set(STEPS.length);
     } catch {
       tx.reset();
@@ -90,6 +90,7 @@ function Body(props: { from?: StrategyId; to?: StrategyId }) {
         <div className="mt-4 w-full rounded-2xl border border-gain/25 bg-gain/10 p-3 text-[12.5px] text-gain">
           Net ERC-20 transfer: 0. Liquidity moved inside the PoolManager.
         </div>
+        <TxLink hash={receipt.hash} className="mt-3 block" />
         <PrimaryButton className="mt-5" onClick={() => s.openSheet(null)}>
           Done
         </PrimaryButton>

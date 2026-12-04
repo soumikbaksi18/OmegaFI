@@ -1,6 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
+import { txUrl } from "@/lib/chain";
 import { Check, ChevronLeft, CircleAlert, Info, Loader2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/format";
@@ -163,6 +164,21 @@ export function PushScreen({ open, onBack, title, right, children }: { open: boo
   );
 }
 
+/** A transaction hash as a link to the block explorer (or as plain text where there is no explorer, e.g. a local chain). */
+export function TxLink({ hash, className }: { hash?: string; className?: string }) {
+  if (!hash) return null;
+  const short = hash.length === 66 ? `${hash.slice(0, 10)}…${hash.slice(-8)}` : hash;
+  const url = txUrl(hash);
+  const cls = cn("font-mono text-[12px] text-accent", className);
+  return url ? (
+    <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className={cn(cls, "hover:underline")}>
+      View transaction {short} ↗
+    </a>
+  ) : (
+    <span className={cn(cls, "select-all break-all")}>tx {hash}</span>
+  );
+}
+
 export function Toasts() {
   const { toasts, dismissToast } = useStore();
   const desktop = useLayout() === "desktop";
@@ -175,14 +191,15 @@ export function Toasts() {
     >
       <AnimatePresence>
         {toasts.map((t) => (
-          <motion.button
+          <motion.div
             key={t.id}
+            role="status"
             layout
             initial={{ opacity: 0, y: -24, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -16, scale: 0.95 }}
             onClick={() => dismissToast(t.id)}
-            className="glass-strong pointer-events-auto flex w-full items-center gap-3 rounded-2xl px-3.5 py-3 text-left"
+            className="glass-strong pointer-events-auto flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3.5 py-3 text-left"
           >
             <span
               className={cn(
@@ -197,8 +214,9 @@ export function Toasts() {
             <span className="min-w-0">
               <span className="block text-[13px] font-semibold">{t.title}</span>
               {t.body && <span className="block truncate text-[12px] text-fg/60">{t.body}</span>}
+              <TxLink hash={t.hash} className="mt-0.5 block text-[11.5px]" />
             </span>
-          </motion.button>
+          </motion.div>
         ))}
       </AnimatePresence>
     </div>
